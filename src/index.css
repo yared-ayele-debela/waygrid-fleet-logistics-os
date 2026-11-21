@@ -1,0 +1,115 @@
+@import './styles/tokens.css';
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html {
+    font-family: 'Inter', ui-sans-serif, system-ui, -apple-system, sans-serif;
+    scrollbar-gutter: stable;
+  }
+
+  body {
+    background-color: rgb(var(--color-canvas));
+    color: rgb(var(--color-ink));
+    min-height: 100vh;
+    overflow-x: hidden;
+  }
+
+  *:focus-visible {
+    outline: 2px solid #7C3AED;
+    outline-offset: 2px;
+  }
+}
+
+@layer components {
+  .haulora-shell {
+    @apply bg-surface rounded-shell shadow-shell border border-border/80 transition-colors;
+  }
+
+  .haulora-card {
+    @apply bg-card rounded-2xl border border-border/80 shadow-card transition-all duration-200;
+  }
+
+  .haulora-card-interactive {
+    @apply haulora-card hover:shadow-card-hover hover:border-brand-300 dark:hover:border-brand-700;
+  }
+
+  .haulora-pill {
+    @apply inline-flex items-center gap-2 rounded-full px-3.5 py-2 text-sm font-medium transition-all duration-150 select-none;
+  }
+
+  .haulora-pill-active {
+    @apply bg-brand-600 text-white shadow-pill;
+  }
+
+  .haulora-pill-idle {
+    @apply text-muted hover:text-ink hover:bg-subtle;
+  }
+
+  .haulora-input {
+    @apply w-full rounded-xl border border-border bg-card px-3.5 py-2 text-sm text-ink placeholder:text-muted/80 transition-colors focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-500/20 disabled:cursor-not-allowed disabled:opacity-60;
+  }
+
+  .haulora-btn-primary {
+    @apply inline-flex items-center justify-center gap-2 rounded-full bg-brand-600 px-4 py-2 text-sm font-semibold text-white shadow-pill transition-all hover:bg-brand-700 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50;
+  }
+
+  .haulora-btn-secondary {
+    @apply inline-flex items-center justify-center gap-2 rounded-full border border-border bg-card px-4 py-2 text-sm font-medium text-ink transition-all hover:bg-subtle active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50;
+  }
+
+  .haulora-btn-lime {
+    @apply inline-flex items-center justify-center gap-2 rounded-full bg-lime-400 px-4 py-2 text-sm font-semibold text-slate-950 transition-all hover:bg-lime-500 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50;
+  }
+
+  .haulora-btn-danger {
+    @apply inline-flex items-center justify-center gap-2 rounded-full bg-rose-600 px-4 py-2 text-sm font-semibold text-white transition-all hover:bg-rose-700 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50;
+  }
+}
+
+/* Custom thin scrollbars */
+.scrollbar-thin {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.45) transparent;
+}
+
+.scrollbar-thin::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.scrollbar-thin::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.scrollbar-thin::-webkit-scrollbar-thumb {
+  background-color: rgba(148, 163, 184, 0.45);
+  border-radius: 9999px;
+}
+
+.scrollbar-thin::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(124, 58, 237, 0.55);
+}
+
+/* Leaflet overrides for clean rounded look and dark mode readability */
+.leaflet-container {
+  font-family: 'Inter', ui-sans-serif, system-ui, sans-serif;
+  z-index: 10;
+}
+
+.leaflet-popup-content-wrapper {
+  border-radius: 14px !important;
+  box-shadow: 0 12px 30px -8px rgba(15, 23, 42, 0.25) !important;
+}
+
+.dark .leaflet-tile-pane {
+  filter: invert(100%) hue-rotate(180deg) brightness(92%) contrast(88%);
+}
+
+.dark .leaflet-popup-content-wrapper,
+.dark .leaflet-popup-tip {
+  background: #181e30 !important;
+  color: #f8fafc !important;
+}

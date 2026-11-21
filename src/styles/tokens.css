@@ -1,0 +1,51 @@
+/* ==========================================================================
+   Haulora Design Tokens
+   Light gray outer canvas, large white rounded shell, purple accent (#7C3AED),
+   lime success (#84CC16 / #A3E635), pill nav tabs, rounded-2xl cards, Inter.
+   ========================================================================== */
+
+:root {
+  color-scheme: light;
+
+  /* Surface & Canvas RGB Triplets (Tailwind opacity-compatible) */
+  --color-canvas: 238 240 245;     /* #EEF0F5 light cool gray outer canvas */
+  --color-surface: 255 255 255;    /* #FFFFFF main rounded app container */
+  --color-card: 255 255 255;       /* #FFFFFF elevated cards */
+  --color-subtle: 246 247 251;     /* #F6F7FB soft tinted panel / pill bg */
+  --color-ink: 17 24 39;           /* #111827 primary dark ink */
+  --color-muted: 100 116 139;      /* #64748B secondary label text */
+  --color-border: 229 231 235;     /* #E5E7EB hairline divider */
+
+  /* Brand & Semantic Hex Tokens */
+  --brand-primary: #7C3AED;
+  --brand-primary-hover: #6D28D9;
+  --brand-soft: #EDE9FE;
+  --lime-success: #84CC16;
+  --lime-bright: #A3E635;
+  --lime-soft: #ECFCCB;
+  --warning-amber: #F59E0B;
+  --danger-rose: #EF4444;
+  --info-sky: #0EA5E9;
+
+  /* Radii & Spacing */
+  --radius-shell: 28px;
+  --radius-card: 16px;
+  --radius-pill: 9999px;
+  --focus-ring: 0 0 0 3px rgba(124, 58, 237, 0.32);
+}
+
+.dark {
+  color-scheme: dark;
+
+  --color-canvas: 9 11 19;         /* #090B13 deep obsidian canvas */
+  --color-surface: 17 21 34;       /* #111522 main app container */
+  --color-card: 24 30 48;          /* #181E30 card surface */
+  --color-subtle: 30 37 58;        /* #1E253A subtle pill / input bg */
+  --color-ink: 248 250 252;        /* #F8FAFC primary text */
+  --color-muted: 148 163 184;      /* #94A3B8 secondary text */
+  --color-border: 45 55 82;        /* #2D3752 hairline divider */
+
+  --brand-soft: rgba(124, 58, 237, 0.22);
+  --lime-soft: rgba(132, 204, 22, 0.18);
+  --focus-ring: 0 0 0 3px rgba(167, 139, 250, 0.45);
+}
