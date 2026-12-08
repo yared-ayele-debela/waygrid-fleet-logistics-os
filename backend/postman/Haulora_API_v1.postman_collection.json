@@ -1,0 +1,151 @@
+{
+  "info": {
+    "name": "Haulora Fleet Management REST API v1",
+    "description": "Complete Postman v2.1 collection for the Haulora Laravel 11 REST API.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "baseUrl", "value": "http://localhost:8000/api/v1" },
+    { "key": "token", "value": "" },
+    { "key": "gpsApiKey", "value": "haulora-gps-device-secret-key" },
+    { "key": "vehicleId", "value": "1" },
+    { "key": "driverId", "value": "1" },
+    { "key": "shipmentId", "value": "1" },
+    { "key": "loadPlanId", "value": "1" }
+  ],
+  "auth": {
+    "type": "bearer",
+    "bearer": [{ "key": "token", "value": "{{token}}", "type": "string" }]
+  },
+  "item": [
+    {
+      "name": "Auth",
+      "item": [
+        {
+          "name": "Login (saves token)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "const json = pm.response.json();",
+                  "if (json.data && json.data.token) { pm.collectionVariables.set('token', json.data.token); }"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "auth": { "type": "noauth" },
+            "method": "POST",
+            "header": [{ "key": "Accept", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"admin@haulora.io\",\n  \"password\": \"password\",\n  \"device_name\": \"postman\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": "{{baseUrl}}/auth/login"
+          }
+        },
+        { "name": "Current User (/auth/me)", "request": { "method": "GET", "url": "{{baseUrl}}/auth/me" } },
+        { "name": "Logout", "request": { "method": "POST", "url": "{{baseUrl}}/auth/logout" } },
+        {
+          "name": "Forgot Password",
+          "request": {
+            "auth": { "type": "noauth" },
+            "method": "POST",
+            "body": { "mode": "raw", "raw": "{\"email\":\"admin@haulora.io\"}", "options": { "raw": { "language": "json" } } },
+            "url": "{{baseUrl}}/auth/forgot-password"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Dashboard",
+      "item": [
+        { "name": "KPIs", "request": { "method": "GET", "url": "{{baseUrl}}/dashboard/kpis?days=30" } },
+        { "name": "Shipments by Status", "request": { "method": "GET", "url": "{{baseUrl}}/dashboard/shipments-by-status" } },
+        { "name": "Weekly Shipments", "request": { "method": "GET", "url": "{{baseUrl}}/dashboard/weekly-shipments" } },
+        { "name": "Recent Activity", "request": { "method": "GET", "url": "{{baseUrl}}/dashboard/activity" } },
+        { "name": "Open Alerts", "request": { "method": "GET", "url": "{{baseUrl}}/dashboard/alerts" } }
+      ]
+    },
+    {
+      "name": "Fleet & Vehicles",
+      "item": [
+        { "name": "List Vehicles (filtered)", "request": { "method": "GET", "url": "{{baseUrl}}/vehicles?filter[status]=in_transit&sort=-odometer_km&per_page=15" } },
+        { "name": "Vehicle Detail", "request": { "method": "GET", "url": "{{baseUrl}}/vehicles/{{vehicleId}}" } },
+        { "name": "Vehicle Documents", "request": { "method": "GET", "url": "{{baseUrl}}/vehicles/{{vehicleId}}/documents" } },
+        { "name": "Vehicle Telemetry", "request": { "method": "GET", "url": "{{baseUrl}}/vehicles/{{vehicleId}}/telemetry" } },
+        { "name": "Vehicle Bay Grid", "request": { "method": "GET", "url": "{{baseUrl}}/vehicles/{{vehicleId}}/bays" } },
+        { "name": "Vehicle Gantt Schedule", "request": { "method": "GET", "url": "{{baseUrl}}/vehicles/{{vehicleId}}/gantt" } }
+      ]
+    },
+    {
+      "name": "Drivers",
+      "item": [
+        { "name": "List Drivers", "request": { "method": "GET", "url": "{{baseUrl}}/drivers?sort=-performance_score" } },
+        { "name": "Driver Hours of Service", "request": { "method": "GET", "url": "{{baseUrl}}/drivers/{{driverId}}/hours-of-service" } },
+        { "name": "Driver Violations", "request": { "method": "GET", "url": "{{baseUrl}}/drivers/{{driverId}}/violations" } }
+      ]
+    },
+    {
+      "name": "Shipments & Freight Units",
+      "item": [
+        { "name": "List Shipments", "request": { "method": "GET", "url": "{{baseUrl}}/shipments?filter[status]=in_transit,delayed" } },
+        { "name": "Shipment Timeline", "request": { "method": "GET", "url": "{{baseUrl}}/shipments/{{shipmentId}}/timeline" } },
+        { "name": "List Unassigned Freight Units", "request": { "method": "GET", "url": "{{baseUrl}}/freight-units?filter[unassigned]=true" } }
+      ]
+    },
+    {
+      "name": "Load Planning",
+      "item": [
+        { "name": "Load Plan Detail", "request": { "method": "GET", "url": "{{baseUrl}}/load-plans/{{loadPlanId}}" } },
+        { "name": "Load Plan Weight Balance", "request": { "method": "GET", "url": "{{baseUrl}}/load-plans/{{loadPlanId}}/balance" } },
+        {
+          "name": "Assign Freight Unit to Bay",
+          "request": {
+            "method": "POST",
+            "body": { "mode": "raw", "raw": "{\n  \"freight_unit_id\": 1,\n  \"bay_id\": 1,\n  \"sequence\": 1\n}", "options": { "raw": { "language": "json" } } },
+            "url": "{{baseUrl}}/load-plans/{{loadPlanId}}/assignments"
+          }
+        },
+        { "name": "Mark Load Plan Loaded", "request": { "method": "POST", "url": "{{baseUrl}}/load-plans/{{loadPlanId}}/mark-loaded" } }
+      ]
+    },
+    {
+      "name": "Dispatch",
+      "item": [
+        { "name": "Dispatch Kanban Board", "request": { "method": "GET", "url": "{{baseUrl}}/dispatch/board" } },
+        {
+          "name": "Assign Shipment (Conflict Detection)",
+          "request": {
+            "method": "POST",
+            "body": { "mode": "raw", "raw": "{\n  \"shipment_id\": 1,\n  \"driver_id\": 1,\n  \"vehicle_id\": 1\n}", "options": { "raw": { "language": "json" } } },
+            "url": "{{baseUrl}}/dispatch/assign"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Tracking, Maintenance, Fuel, Reports & Settings",
+      "item": [
+        { "name": "Live Tracked Vehicles", "request": { "method": "GET", "url": "{{baseUrl}}/tracking/vehicles" } },
+        {
+          "name": "GPS Device Ingest (API Key)",
+          "request": {
+            "auth": { "type": "noauth" },
+            "method": "POST",
+            "header": [{ "key": "X-GPS-API-Key", "value": "{{gpsApiKey}}" }],
+            "body": { "mode": "raw", "raw": "{\n  \"vehicle_id\": 1,\n  \"lat\": 51.9244,\n  \"lng\": 4.4777,\n  \"speed\": 84,\n  \"heading\": 90\n}", "options": { "raw": { "language": "json" } } },
+            "url": "{{baseUrl}}/tracking/positions"
+          }
+        },
+        { "name": "Maintenance Reminders", "request": { "method": "GET", "url": "{{baseUrl}}/maintenance/reminders" } },
+        { "name": "Fuel Anomalies", "request": { "method": "GET", "url": "{{baseUrl}}/fuel/anomalies" } },
+        { "name": "Export Driver Ranking CSV (Queued)", "request": { "method": "GET", "url": "{{baseUrl}}/reports/driver-ranking/export?format=csv" } },
+        { "name": "Company Settings", "request": { "method": "GET", "url": "{{baseUrl}}/settings/company" } }
+      ]
+    }
+  ]
+}

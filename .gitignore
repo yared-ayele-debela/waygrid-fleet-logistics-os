@@ -1,0 +1,63 @@
+# Dependencies
+node_modules/
+backend/vendor/
+backend/node_modules/
+
+# Environment and secrets
+.env
+.env.*
+!.env.example
+backend/.env
+backend/.env.*
+!backend/.env.example
+
+
+# Build and generated output
+dist/
+build/
+coverage/
+.cache/
+backend/public/build/
+backend/public/hot/
+backend/public/storage/
+
+# Logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# PHP and Laravel
+.phpunit.cache/
+.phpunit.result.cache/
+phpunit.xml
+backend/storage/*.key
+backend/storage/pail/
+backend/storage/logs/*
+!backend/storage/logs/.gitignore
+backend/bootstrap/cache/*
+!backend/bootstrap/cache/.gitignore
+
+# Databases and local dumps
+*.sqlite
+*.sqlite-journal
+*.db
+
+# Editors and operating systems
+.idea/
+.vscode/
+.fleet/
+.nova/
+.zed/
+.DS_Store
+Thumbs.db
+
+# Tooling
+.pnpm-store/
+.phpactor.json
+auth.json
+
+# Project planning and task notes
+remaining_tasks/
+WHAT_IS_LEFT.md
