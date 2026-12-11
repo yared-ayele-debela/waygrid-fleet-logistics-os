@@ -89,15 +89,28 @@ it('ingests GPS positions via API key, upserts vehicle_latest_positions, queues 
         ->assertOk()
         ->assertJsonCount(1, 'data');
 
-    // Geofence CRUD
+    // Geofence CRUD (create, list, update radius/center, delete)
     $gf = $this->postJson('/api/v1/geofences', [
         'name' => 'Rotterdam Port Zone',
+        'type' => 'depot',
         'center_lat' => 51.9244,
         'center_lng' => 4.4777,
         'radius_m' => 15000,
+        'color' => '#7C3AED',
     ])->assertCreated();
 
-    $this->deleteJson('/api/v1/geofences/'.$gf->json('data.public_id'))
+    $gfId = $gf->json('data.public_id');
+
+    $this->putJson("/api/v1/geofences/{$gfId}", [
+        'name' => 'Rotterdam Maasvlakte Zone',
+        'radius_m' => 22000,
+        'color' => '#0EA5E9',
+    ])->assertOk()
+        ->assertJsonPath('data.name', 'Rotterdam Maasvlakte Zone')
+        ->assertJsonPath('data.radius_m', 22000)
+        ->assertJsonPath('data.color', '#0EA5E9');
+
+    $this->deleteJson("/api/v1/geofences/{$gfId}")
         ->assertNoContent();
 });
 
@@ -121,8 +134,8 @@ it('handles maintenance work orders, schedules, reminders, and fuel anomaly aler
         'status' => 'done',
     ])->assertOk()->assertJsonPath('data.status', 'done');
 
-    // Schedule due soon triggers reminders
-    $this->postJson('/api/v1/maintenance-schedules', [
+    // Schedule CRUD + reminders + combined calendar (work orders + recurring schedules)
+    $scheduleRes = $this->postJson('/api/v1/maintenance-schedules', [
         'vehicle_id' => $vehicle->id,
         'type' => 'Brake Inspection',
         'interval_km' => 30000,
@@ -131,11 +144,36 @@ it('handles maintenance work orders, schedules, reminders, and fuel anomaly aler
         'next_due_at' => now()->addDays(5)->toIso8601String(),
     ])->assertCreated();
 
+    $scheduleId = $scheduleRes->json('data.id');
+
+    $this->getJson('/api/v1/maintenance-schedules')
+        ->assertOk()
+        ->assertJsonCount(1, 'data');
+
+    $this->putJson("/api/v1/maintenance-schedules/{$scheduleId}", [
+        'type' => 'Full Air Brake Inspection',
+        'interval_km' => 25000,
+    ])->assertOk()
+        ->assertJsonPath('data.type', 'Full Air Brake Inspection')
+        ->assertJsonPath('data.interval_km', 25000);
+
     $this->getJson('/api/v1/maintenance/reminders')
         ->assertOk()
         ->assertJsonCount(1, 'data');
 
-    $this->getJson('/api/v1/maintenance/calendar')->assertOk();
+    $from = now()->subDays(1)->toDateString();
+    $to = now()->addDays(10)->toDateString();
+    $calendarSources = collect(
+        $this->getJson("/api/v1/maintenance/calendar?from={$from}&to={$to}")
+            ->assertOk()
+            ->json('data')
+    )->pluck('source')->all();
+
+    expect($calendarSources)->toContain('work_order')->toContain('schedule');
+
+    $this->deleteJson("/api/v1/maintenance-schedules/{$scheduleId}")
+        ->assertNoContent();
+
     $this->getJson('/api/v1/maintenance/cost-per-vehicle')
         ->assertOk()
         ->assertJsonPath('data.0.total_cost', 1450);
@@ -167,6 +205,18 @@ it('handles maintenance work orders, schedules, reminders, and fuel anomaly aler
         ->assertJsonCount(1, 'data');
 
     $this->getJson('/api/v1/fuel/cost-per-km')->assertOk();
+
+    // Server-side fuel-logs filtering (is_anomaly=true/false), search, sorting, and pagination
+    $this->getJson('/api/v1/fuel-logs?filter[is_anomaly]=true&sort=-cost&page=1&per_page=10')
+        ->assertOk()
+        ->assertJsonCount(1, 'data')
+        ->assertJsonPath('meta.total', 1)
+        ->assertJsonPath('data.0.station', 'Shell A2');
+
+    $this->getJson('/api/v1/fuel-logs?filter[is_anomaly]=false&sort=station&page=1&per_page=10')
+        ->assertOk()
+        ->assertJsonCount(1, 'data')
+        ->assertJsonPath('meta.total', 1);
 });
 
 it('serves reports, queues CSV and PDF exports, manages settings, and runs daily compliance command', function (): void {
@@ -182,7 +232,7 @@ it('serves reports, queues CSV and PDF exports, manages settings, and runs daily
     $this->getJson('/api/v1/reports/cost-breakdown')->assertOk();
     $this->getJson('/api/v1/reports/driver-ranking')->assertOk();
 
-    // Queued CSV & PDF exports
+    // Queued CSV & PDF exports are persisted in report_exports
     $csvRes = $this->getJson('/api/v1/reports/driver-ranking/export?format=csv')
         ->assertAccepted()
         ->assertJsonPath('data.status', 'queued');
@@ -192,6 +242,19 @@ it('serves reports, queues CSV and PDF exports, manages settings, and runs daily
         ->assertJsonPath('data.format', 'pdf');
 
     Queue::assertPushed(GenerateReportExportJob::class, 2);
+
+    $csvPublicId = $csvRes->json('data.public_id');
+    $pdfPublicId = $pdfRes->json('data.public_id');
+
+    // Listing user's exports shows both queued records
+    $this->getJson('/api/v1/reports/exports')
+        ->assertOk()
+        ->assertJsonCount(2, 'data');
+
+    // Downloading before completion returns 409 EXPORT_NOT_READY
+    $this->getJson("/api/v1/reports/exports/{$csvPublicId}/download")
+        ->assertStatus(409)
+        ->assertJsonPath('code', 'EXPORT_NOT_READY');
 
     // Execute job directly against fake storage to confirm Excel CSV and DomPDF generation succeed
     Storage::fake('local');
@@ -203,22 +266,73 @@ it('serves reports, queues CSV and PDF exports, manages settings, and runs daily
     Storage::disk('local')->assertExists($csvRes->json('data.file_path'));
     Storage::disk('local')->assertExists($pdfRes->json('data.file_path'));
 
-    // Settings company + depots + users role + notification rules
+    // Exports list now shows completed status with download URLs, and streaming download succeeds
+    $this->getJson('/api/v1/reports/exports')
+        ->assertOk()
+        ->assertJsonPath('data.0.status', 'completed');
+
+    $this->get("/api/v1/reports/exports/{$csvPublicId}/download")
+        ->assertOk()
+        ->assertHeader('content-disposition');
+
+    $this->get("/api/v1/reports/exports/{$pdfPublicId}/download")
+        ->assertOk()
+        ->assertHeader('content-disposition');
+
+    // Settings company + depots CRUD + users CRUD/role + notification rules CRUD
     $this->putJson('/api/v1/settings/company', [
         'company_name' => 'Haulora Global Freight',
         'currency' => 'EUR',
     ])->assertOk()->assertJsonPath('data.currency', 'EUR');
+
+    $depotRes = $this->postJson('/api/v1/depots', [
+        'name' => 'Antwerp Hub',
+        'code' => 'ANR-09',
+        'address' => 'Antwerp, Belgium',
+        'city' => 'Antwerp',
+        'country' => 'Belgium',
+        'region' => 'EU',
+        'lat' => 51.2194,
+        'lng' => 4.4025,
+        'capacity_trucks' => 24,
+    ])->assertCreated();
+    $depotId = $depotRes->json('data.id');
+
+    $this->putJson("/api/v1/depots/{$depotId}", [
+        'name' => 'Antwerp Port Hub',
+        'capacity_trucks' => 30,
+    ])->assertOk()
+        ->assertJsonPath('data.name', 'Antwerp Port Hub')
+        ->assertJsonPath('data.capacity_trucks', 30);
+
+    $this->deleteJson("/api/v1/depots/{$depotId}")->assertNoContent();
 
     $targetUser = User::factory()->withRole(UserRole::Driver)->create();
     $this->putJson("/api/v1/users/{$targetUser->public_id}/role", [
         'role' => UserRole::Dispatcher->value,
     ])->assertOk()->assertJsonPath('data.role', 'dispatcher');
 
-    $this->postJson('/api/v1/notification-rules', [
+    $this->putJson("/api/v1/users/{$targetUser->id}", [
+        'name' => 'Updated Dispatcher Name',
+        'role' => UserRole::FleetManager->value,
+    ])->assertOk()
+        ->assertJsonPath('data.name', 'Updated Dispatcher Name')
+        ->assertJsonPath('data.role', 'fleet_manager');
+
+    // Admin cannot delete their own account
+    $this->deleteJson("/api/v1/users/{$admin->id}")
+        ->assertUnprocessable()
+        ->assertJsonPath('code', 'CANNOT_DELETE_SELF');
+
+    $this->deleteJson("/api/v1/users/{$targetUser->id}")->assertNoContent();
+
+    $ruleRes = $this->postJson('/api/v1/notification-rules', [
         'event' => 'fuel.anomaly',
         'channel' => 'email',
         'enabled' => true,
     ])->assertCreated();
+
+    $this->deleteJson('/api/v1/notification-rules/'.$ruleRes->json('data.id'))->assertNoContent();
 
     // Daily compliance command creates alerts for expiring document, license, and due maintenance
     $vehicle = Vehicle::factory()->create(['odometer_km' => 95000]);

@@ -1,7 +1,10 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { ListQueryParams } from '@/api/client';
-import { vehiclesApi, type VehicleInput } from '@/api/vehicles';
-import type { VehicleDocument } from '@/types';
+import {
+  vehiclesApi,
+  type VehicleDocumentUploadInput,
+  type VehicleInput,
+} from '@/api/vehicles';
 
 export const vehicleKeys = {
   all: ['vehicles'] as const,
@@ -88,7 +91,7 @@ export function useUploadVehicleDocument(vehicleId: string) {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: (doc: Omit<VehicleDocument, 'id'>) =>
+    mutationFn: (doc: VehicleDocumentUploadInput) =>
       vehiclesApi.addDocument(vehicleId, doc),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: vehicleKeys.detail(vehicleId) });

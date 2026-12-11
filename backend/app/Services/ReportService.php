@@ -156,19 +156,23 @@ class ReportService
     /**
      * @return array{title: string, headings: array<int, string>, rows: array<int, array<int, scalar|null>>}
      */
-    public function buildTabularExport(string $type, ?string $from = null, ?string $to = null): array
-    {
+    public function buildTabularExport(
+        string $type,
+        ?string $from = null,
+        ?string $to = null,
+        ?string $region = null,
+    ): array {
         return match ($type) {
             'utilization' => [
                 'title' => 'Fleet Utilization Report',
                 'headings' => ['Vehicle Type', 'Count'],
                 'rows' => array_map(
                     fn ($r) => [$r['type'], $r['count']],
-                    $this->getUtilization($from, $to)['by_vehicle_type']
+                    $this->getUtilization($from, $to, $region)['by_vehicle_type']
                 ),
             ],
-            'on-time-rate' => (function () use ($from, $to): array {
-                $data = $this->getOnTimeRate($from, $to);
+            'on-time-rate' => (function () use ($from, $to, $region): array {
+                $data = $this->getOnTimeRate($from, $to, $region);
 
                 return [
                     'title' => 'On-Time Delivery Rate Report',
@@ -181,7 +185,7 @@ class ReportService
                 'headings' => ['Cost Category', 'Amount (USD)'],
                 'rows' => array_map(
                     fn ($r) => [$r['category'], $r['amount']],
-                    $this->getCostBreakdown($from, $to)['categories']
+                    $this->getCostBreakdown($from, $to, $region)['categories']
                 ),
             ],
             default => [
@@ -189,7 +193,7 @@ class ReportService
                 'headings' => ['Rank', 'Driver', 'Depot', 'Score', 'Hours/Week', 'Shipments', 'Violations'],
                 'rows' => array_map(
                     fn ($r) => [$r['rank'], $r['name'], $r['depot'], $r['performance_score'], $r['hours_this_week'], $r['shipments_count'], $r['violations_count']],
-                    $this->getDriverRanking(50)
+                    $this->getDriverRanking(50, $region)
                 ),
             ],
         };

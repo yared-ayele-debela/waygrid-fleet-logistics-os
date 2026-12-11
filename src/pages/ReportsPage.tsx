@@ -1,11 +1,15 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Award,
   CheckCircle2,
+  Clock,
   DollarSign,
   Download,
   FileDown,
+  FileSpreadsheet,
+  Loader2,
+  RefreshCw,
   TrendingUp,
   Truck,
 } from 'lucide-react';
@@ -22,8 +26,17 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { USE_MOCKS } from '@/api/client';
-import { useQueueReportExport, useReportsAnalytics } from '@/features/reports/hooks';
+import {
+  reportsApi,
+  type ReportExportItem,
+  type ReportExportStatus,
+  type ReportExportType,
+} from '@/api/reports';
+import {
+  useQueueReportExport,
+  useReportExports,
+  useReportsAnalytics,
+} from '@/features/reports/hooks';
 import {
   DateRangePicker,
   ErrorState,
@@ -35,8 +48,20 @@ import {
 import type { DateRange } from '@/types';
 import { useCan } from '@/hooks/useCan';
 import { useUIStore } from '@/stores/useUIStore';
-import { formatCurrency, formatDistance, formatPercent } from '@/lib/format';
+import {
+  formatCurrency,
+  formatDateTime,
+  formatDistance,
+  formatPercent,
+} from '@/lib/format';
 import { cn } from '@/lib/cn';
+
+const REPORT_TYPE_LABELS: Record<ReportExportType, string> = {
+  'driver-ranking': 'Driver Ranking',
+  utilization: 'Fleet Utilization',
+  'on-time-rate': 'On-Time Rate',
+  'cost-breakdown': 'Cost Breakdown',
+};
 
 export function ReportsPage() {
   const navigate = useNavigate();
@@ -44,6 +69,8 @@ export function ReportsPage() {
   const addToast = useUIStore((s) => s.addToast);
 
   const [region, setRegion] = useState<'ALL' | 'EU' | 'US'>('ALL');
+  const [exportType, setExportType] = useState<ReportExportType>('driver-ranking');
+  const [downloadingExportId, setDownloadingExportId] = useState<string | null>(null);
   const [dateRange, setDateRange] = useState<DateRange>({
     from: '2026-11-10',
     to: '2026-12-10',
@@ -51,10 +78,41 @@ export function ReportsPage() {
   });
 
   const query = useReportsAnalytics(dateRange, region);
+  const exportsQuery = useReportExports(canExportReports);
   const exportMutation = useQueueReportExport();
 
-  const handleExportCsv = () => {
-    if (!query.data) return;
+  const prevExportStatusRef = useRef<Record<string, ReportExportStatus>>({});
+  const exportItems = exportsQuery.data ?? [];
+
+  useEffect(() => {
+    const prevMap = prevExportStatusRef.current;
+    for (const item of exportItems) {
+      const prevStatus = prevMap[item.publicId];
+      if (
+        (prevStatus === 'queued' || prevStatus === 'processing') &&
+        item.status === 'completed'
+      ) {
+        addToast({
+          title: `${REPORT_TYPE_LABELS[item.type]} (${item.format.toUpperCase()}) ready`,
+          description: 'Your queued report export finished generating and is ready to download.',
+          variant: 'success',
+        });
+      } else if (
+        (prevStatus === 'queued' || prevStatus === 'processing') &&
+        item.status === 'failed'
+      ) {
+        addToast({
+          title: `${REPORT_TYPE_LABELS[item.type]} export failed`,
+          description: item.errorMessage ?? 'Unable to generate export file.',
+          variant: 'error',
+        });
+      }
+      prevMap[item.publicId] = item.status;
+    }
+  }, [exportItems, addToast]);
+
+  const buildMockCsv = () => {
+    if (!query.data) return undefined;
     const headers = ['Rank', 'Driver', 'Depot', 'Score', 'On-Time %', 'Trips', 'Distance (km)'];
     const rows = query.data.driverRanking.map((d, idx) => [
       idx + 1,
@@ -65,48 +123,49 @@ export function ReportsPage() {
       d.totalTrips,
       d.totalKm,
     ]);
-    const csv = [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `waygrid-report-${dateRange.from}-to-${dateRange.to}.csv`;
-    link.click();
-    URL.revokeObjectURL(url);
-
-    if (!USE_MOCKS) {
-      exportMutation.mutate({ type: 'driver-ranking', format: 'csv', range: dateRange });
-    }
-
-    addToast({
-      title: 'CSV Report Exported',
-      description: `Downloaded analytics dataset for ${dateRange.label ?? `${dateRange.from}–${dateRange.to}`}.`,
-      variant: 'success',
-    });
+    return [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
   };
 
-  const handleExportPdf = () => {
-    if (!USE_MOCKS) {
-      exportMutation.mutate(
-        { type: 'utilization', format: 'pdf', range: dateRange },
-        {
-          onSuccess: (res) =>
-            addToast({
-              title: 'PDF Export Queued',
-              description: `Export ${res.exportId} (${res.status}) — file will be generated at ${res.filePath}.`,
-              variant: 'success',
-            }),
+  const handleQueueExport = (format: 'csv' | 'pdf') => {
+    exportMutation.mutate(
+      { type: exportType, format, range: dateRange, region },
+      {
+        onSuccess: (created) => {
+          addToast({
+            title: `${format.toUpperCase()} Export Queued`,
+            description: `${REPORT_TYPE_LABELS[created.type]} queued — a Download button will appear below once ready.`,
+            variant: 'info',
+          });
         },
-      );
-      return;
-    }
+        onError: (err) => {
+          addToast({
+            title: 'Export failed to queue',
+            description: err instanceof Error ? err.message : 'Unable to schedule report export.',
+            variant: 'error',
+          });
+        },
+      },
+    );
+  };
 
-    addToast({
-      title: 'Preparing PDF Report',
-      description: 'Opening print-ready Waygrid executive summary.',
-      variant: 'info',
-    });
-    window.setTimeout(() => window.print(), 250);
+  const handleDownloadExport = async (item: ReportExportItem) => {
+    setDownloadingExportId(item.publicId);
+    try {
+      await reportsApi.downloadExport(item, buildMockCsv());
+      addToast({
+        title: 'Report Downloaded',
+        description: `${REPORT_TYPE_LABELS[item.type]} (${item.format.toUpperCase()}) saved.`,
+        variant: 'success',
+      });
+    } catch (err) {
+      addToast({
+        title: 'Download failed',
+        description: err instanceof Error ? err.message : 'Unable to download report file.',
+        variant: 'error',
+      });
+    } finally {
+      setDownloadingExportId(null);
+    }
   };
 
   if (query.isLoading) {
@@ -169,9 +228,22 @@ export function ReportsPage() {
 
           {canExportReports && (
             <>
+              <select
+                aria-label="Report dataset to export"
+                value={exportType}
+                onChange={(e) => setExportType(e.target.value as ReportExportType)}
+                className="haulora-input w-auto rounded-full py-1.5 text-xs font-medium"
+              >
+                {(Object.keys(REPORT_TYPE_LABELS) as ReportExportType[]).map((type) => (
+                  <option key={type} value={type}>
+                    {REPORT_TYPE_LABELS[type]}
+                  </option>
+                ))}
+              </select>
               <button
                 type="button"
-                onClick={handleExportCsv}
+                disabled={exportMutation.isPending}
+                onClick={() => handleQueueExport('csv')}
                 className="haulora-btn-secondary py-1.5 text-xs"
               >
                 <Download className="h-3.5 w-3.5" />
@@ -179,7 +251,8 @@ export function ReportsPage() {
               </button>
               <button
                 type="button"
-                onClick={handleExportPdf}
+                disabled={exportMutation.isPending}
+                onClick={() => handleQueueExport('pdf')}
                 className="haulora-btn-primary py-1.5 text-xs"
               >
                 <FileDown className="h-3.5 w-3.5" />
@@ -418,6 +491,102 @@ export function ReportsPage() {
           </table>
         </div>
       </div>
+
+      {/* Queued & Completed Report Exports */}
+      {canExportReports && (
+        <div className="haulora-card overflow-hidden">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-5 py-4">
+            <div className="flex items-center gap-2">
+              <FileSpreadsheet className="h-5 w-5 text-brand-600" />
+              <div>
+                <h2 className="text-base font-semibold text-ink">Export History</h2>
+                <p className="text-xs text-muted">
+                  Queued CSV &amp; PDF exports refresh automatically and stay ready to download.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => void exportsQuery.refetch()}
+              disabled={exportsQuery.isFetching}
+              className="haulora-btn-secondary py-1 text-xs"
+            >
+              <RefreshCw
+                className={cn('h-3.5 w-3.5', exportsQuery.isFetching && 'animate-spin')}
+              />
+              Refresh
+            </button>
+          </div>
+
+          {exportItems.length === 0 ? (
+            <div className="px-5 py-6 text-center text-xs text-muted">
+              No report exports generated yet. Choose a report above and click{' '}
+              <strong className="text-ink">Export CSV</strong> or{' '}
+              <strong className="text-ink">Export PDF</strong>.
+            </div>
+          ) : (
+            <div className="divide-y divide-border">
+              {exportItems.slice(0, 10).map((item) => {
+                const isPending = item.status === 'queued' || item.status === 'processing';
+                return (
+                  <div
+                    key={item.publicId}
+                    className="flex flex-wrap items-center justify-between gap-3 px-5 py-3"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p className="text-xs font-bold text-ink">
+                          {REPORT_TYPE_LABELS[item.type] ?? item.type}
+                        </p>
+                        <StatusBadge
+                          label={item.format.toUpperCase()}
+                          variant="neutral"
+                          dot={false}
+                        />
+                        {item.region && (
+                          <StatusBadge label={item.region} variant="brand" dot={false} />
+                        )}
+                      </div>
+                      <p className="mt-0.5 flex items-center gap-1.5 text-[11px] text-muted">
+                        <Clock className="h-3 w-3" />
+                        Requested {formatDateTime(item.createdAt)}
+                        {item.from && item.to ? ` • ${item.from} → ${item.to}` : ''}
+                      </p>
+                      {item.status === 'failed' && item.errorMessage && (
+                        <p className="mt-0.5 text-[11px] text-rose-600">{item.errorMessage}</p>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-2.5">
+                      {isPending ? (
+                        <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-50 px-2.5 py-1 text-[11px] font-semibold text-amber-700 dark:bg-amber-950/40 dark:text-amber-300">
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                          {item.status === 'processing' ? 'Generating...' : 'Queued'}
+                        </span>
+                      ) : item.status === 'completed' ? (
+                        <>
+                          <StatusBadge label="Ready" variant="success" />
+                          <button
+                            type="button"
+                            disabled={downloadingExportId === item.publicId}
+                            onClick={() => void handleDownloadExport(item)}
+                            className="haulora-btn-primary py-1 text-xs"
+                          >
+                            <Download className="h-3.5 w-3.5" />
+                            {downloadingExportId === item.publicId ? 'Downloading...' : 'Download'}
+                          </button>
+                        </>
+                      ) : (
+                        <StatusBadge label="Failed" variant="danger" />
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }

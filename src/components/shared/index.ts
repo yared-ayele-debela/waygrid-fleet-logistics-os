@@ -36,3 +36,5 @@ export { Stepper } from './Stepper';
 export type { StepItem, StepperProps } from './Stepper';
 export { FileUpload } from './FileUpload';
 export type { FileUploadProps, UploadedFileItem } from './FileUpload';
+export { SignaturePad } from './SignaturePad';
+export type { SignaturePadProps } from './SignaturePad';

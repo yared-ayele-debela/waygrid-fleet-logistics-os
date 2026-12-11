@@ -8,6 +8,8 @@ use App\Models\DriverViolation;
 use App\Models\User;
 use App\Models\Vehicle;
 use Database\Seeders\RolePermissionSeeder;
+use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Storage;
 use Laravel\Sanctum\Sanctum;
 
 beforeEach(function (): void {
@@ -127,4 +129,61 @@ it('creates drivers and returns hours-of-service and violations endpoints', func
         ->assertOk()
         ->assertJsonCount(1, 'data')
         ->assertJsonPath('data.0.type', 'Speeding');
+});
+
+it('uploads and downloads real multipart vehicle compliance documents', function (): void {
+    Storage::fake('public');
+
+    $admin = User::factory()->withRole(UserRole::Admin)->create();
+    Sanctum::actingAs($admin);
+
+    $vehicle = Vehicle::factory()->create();
+    $pdf = UploadedFile::fake()->create('cargo-insurance-2027.pdf', 128, 'application/pdf');
+
+    $uploadRes = $this->post("/api/v1/vehicles/{$vehicle->id}/documents", [
+        'type' => 'Insurance',
+        'name' => 'Cargo Insurance 2027',
+        'expires_at' => now()->addMonths(6)->toDateString(),
+        'file' => $pdf,
+    ], ['Accept' => 'application/json'])
+        ->assertCreated()
+        ->assertJsonPath('data.has_file', true);
+
+    $docId = $uploadRes->json('data.id');
+    $storedPath = $uploadRes->json('data.file_path');
+
+    expect($uploadRes->json('data.file_url'))->not->toBeNull();
+    expect($uploadRes->json('data.download_url'))->toContain("/api/v1/vehicles/{$vehicle->id}/documents/{$docId}/download");
+    Storage::disk('public')->assertExists($storedPath);
+
+    $this->get("/api/v1/vehicles/{$vehicle->id}/documents/{$docId}/download")
+        ->assertOk()
+        ->assertHeader('content-disposition');
+});
+
+it('supports server-side license_status filtering and name sorting on drivers', function (): void {
+    $admin = User::factory()->withRole(UserRole::Admin)->create();
+    Sanctum::actingAs($admin);
+
+    $userB = User::factory()->withRole(UserRole::Driver)->create(['name' => 'Zara Driver']);
+    $userA = User::factory()->withRole(UserRole::Driver)->create(['name' => 'Adam Driver']);
+
+    Driver::factory()->create([
+        'user_id' => $userB->id,
+        'license_expires_at' => now()->subDays(10)->toDateString(),
+    ]);
+    Driver::factory()->create([
+        'user_id' => $userA->id,
+        'license_expires_at' => now()->addMonths(8)->toDateString(),
+    ]);
+
+    $this->getJson('/api/v1/drivers?filter[license_status]=expired')
+        ->assertOk()
+        ->assertJsonCount(1, 'data')
+        ->assertJsonPath('data.0.name', 'Zara Driver');
+
+    $this->getJson('/api/v1/drivers?sort=name&per_page=10')
+        ->assertOk()
+        ->assertJsonPath('data.0.name', 'Adam Driver')
+        ->assertJsonPath('data.1.name', 'Zara Driver');
 });

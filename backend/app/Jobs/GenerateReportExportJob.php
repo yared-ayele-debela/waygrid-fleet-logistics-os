@@ -3,6 +3,7 @@
 namespace App\Jobs;
 
 use App\Exports\ReportArrayExport;
+use App\Models\ReportExport;
 use App\Models\User;
 use App\Services\ReportService;
 use Barryvdh\DomPDF\Facade\Pdf;
@@ -14,6 +15,7 @@ use Illuminate\Queue\SerializesModels;
 use Illuminate\Support\Facades\Storage;
 use Maatwebsite\Excel\Excel as ExcelFormat;
 use Maatwebsite\Excel\Facades\Excel;
+use Throwable;
 
 class GenerateReportExportJob implements ShouldQueue
 {
@@ -31,11 +33,24 @@ class GenerateReportExportJob implements ShouldQueue
         public readonly ?string $from,
         public readonly ?string $to,
         public readonly int $requestedByUserId,
+        public readonly ?int $reportExportId = null,
+        public readonly ?string $region = null,
     ) {}
 
     public function handle(ReportService $reportService): void
     {
-        $table = $reportService->buildTabularExport($this->reportType, $this->from, $this->to);
+        $export = $this->resolveExportRecord();
+        $export?->update([
+            'status' => 'processing',
+            'error_message' => null,
+        ]);
+
+        $table = $reportService->buildTabularExport(
+            $this->reportType,
+            $this->from,
+            $this->to,
+            $this->region,
+        );
 
         if ($this->format === 'csv') {
             Excel::store(
@@ -57,6 +72,12 @@ class GenerateReportExportJob implements ShouldQueue
             Storage::disk('local')->put($this->filePath, $pdf->output());
         }
 
+        $export?->update([
+            'status' => 'completed',
+            'completed_at' => now(),
+            'error_message' => null,
+        ]);
+
         $user = User::find($this->requestedByUserId);
         if ($user) {
             activity('reports')
@@ -65,8 +86,27 @@ class GenerateReportExportJob implements ShouldQueue
                     'type' => $this->reportType,
                     'format' => $this->format,
                     'file_path' => $this->filePath,
+                    'report_export_id' => $export?->id,
                 ])
                 ->log("Generated {$this->reportType} report export ({$this->format})");
         }
+    }
+
+    public function failed(?Throwable $exception): void
+    {
+        $export = $this->resolveExportRecord();
+        $export?->update([
+            'status' => 'failed',
+            'error_message' => $exception?->getMessage() ?? 'Report export job failed.',
+        ]);
+    }
+
+    private function resolveExportRecord(): ?ReportExport
+    {
+        if ($this->reportExportId !== null) {
+            return ReportExport::find($this->reportExportId);
+        }
+
+        return ReportExport::where('file_path', $this->filePath)->latest('id')->first();
     }
 }

@@ -5,7 +5,9 @@ import {
   AlertTriangle,
   ArrowLeft,
   BatteryCharging,
+  Download,
   Edit3,
+  Eye,
   FileText,
   Fuel,
   Gauge,
@@ -26,7 +28,8 @@ import {
   YAxis,
 } from 'recharts';
 import { driversApi } from '@/api/driversApi';
-import type { VehicleInput } from '@/api/vehicles';
+import { vehiclesApi, type VehicleInput } from '@/api/vehicles';
+import type { VehicleDocument } from '@/types';
 import {
   useDepots,
   useUpdateVehicle,
@@ -67,6 +70,18 @@ const TABS: Array<{ id: VehicleTab; label: string }> = [
   { id: 'telemetry', label: 'Telemetry' },
 ];
 
+const VEHICLE_DOC_CATEGORIES: VehicleDocument['category'][] = [
+  'Registration',
+  'Insurance',
+  'Inspection',
+  'Hazmat Permit',
+  'Emission Cert',
+];
+
+function defaultDocExpiryDate(): string {
+  return new Date(Date.now() + 365 * 86400_000).toISOString().slice(0, 10);
+}
+
 export function VehicleDetailPage() {
   const { id = '' } = useParams();
   const navigate = useNavigate();
@@ -75,6 +90,9 @@ export function VehicleDetailPage() {
 
   const [activeTab, setActiveTab] = useState<VehicleTab>('overview');
   const [editOpen, setEditOpen] = useState(false);
+  const [docCategory, setDocCategory] = useState<VehicleDocument['category']>('Inspection');
+  const [docExpiresAt, setDocExpiresAt] = useState<string>(defaultDocExpiryDate);
+  const [downloadingDocId, setDownloadingDocId] = useState<string | null>(null);
 
   const detailQuery = useVehicleDetail(id);
   const depotsQuery = useDepots();
@@ -104,20 +122,53 @@ export function VehicleDetailPage() {
   };
 
   const handleAttachDocuments = async (files: UploadedFileItem[]) => {
-    for (const file of files) {
-      await uploadDocMutation.mutateAsync({
-        name: file.name.replace(/\.[^.]+$/, ''),
-        category: 'Inspection',
-        fileName: file.name,
-        uploadedAt: new Date().toISOString().slice(0, 10),
-        expiresAt: '2027-12-10',
+    try {
+      for (const item of files) {
+        await uploadDocMutation.mutateAsync({
+          name: item.name.replace(/\.[^.]+$/, ''),
+          category: docCategory,
+          fileName: item.name,
+          uploadedAt: new Date().toISOString().slice(0, 10),
+          expiresAt: docExpiresAt || defaultDocExpiryDate(),
+          file: item.file,
+        });
+      }
+      addToast({
+        title: 'Documents uploaded',
+        description: `${files.length} compliance file${files.length === 1 ? '' : 's'} saved to vehicle record.`,
+        variant: 'success',
+      });
+    } catch (err) {
+      addToast({
+        title: 'Document upload failed',
+        description: err instanceof Error ? err.message : 'Unable to upload compliance document.',
+        variant: 'error',
       });
     }
-    addToast({
-      title: 'Documents attached',
-      description: 'Compliance document saved to vehicle record.',
-      variant: 'success',
-    });
+  };
+
+  const handleDownloadVehicleDoc = async (
+    doc: VehicleDocument,
+    inline: boolean,
+  ) => {
+    setDownloadingDocId(doc.id);
+    try {
+      await vehiclesApi.downloadDocument(id, doc.id, doc.fileName || doc.name, {
+        inline,
+        fallbackUrl: doc.fileUrl,
+      });
+    } catch (err) {
+      addToast({
+        title: inline ? 'Preview unavailable' : 'Download failed',
+        description:
+          err instanceof Error
+            ? err.message
+            : 'Document file is not stored on the server yet.',
+        variant: 'warning',
+      });
+    } finally {
+      setDownloadingDocId(null);
+    }
   };
 
   if (detailQuery.isLoading) {
@@ -373,7 +424,7 @@ export function VehicleDetailPage() {
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-3">
+                      <div className="flex items-center gap-2 sm:gap-3">
                         <div className="text-right text-xs">
                           <p className="font-medium text-ink">
                             Expires {formatShortDate(doc.expiresAt)}
@@ -388,6 +439,30 @@ export function VehicleDetailPage() {
                           label={expired ? 'Expired' : expiringSoon ? 'Expiring Soon' : 'Valid'}
                           variant={expired ? 'danger' : expiringSoon ? 'warning' : 'success'}
                         />
+                        {(doc.hasFile || doc.fileUrl || doc.downloadUrl) && (
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              disabled={downloadingDocId === doc.id}
+                              onClick={() => void handleDownloadVehicleDoc(doc, true)}
+                              title={`Preview ${doc.name}`}
+                              aria-label={`Preview ${doc.name}`}
+                              className="rounded-lg border border-border p-1.5 text-muted transition-colors hover:border-brand-400 hover:text-brand-600 disabled:opacity-50"
+                            >
+                              <Eye className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={downloadingDocId === doc.id}
+                              onClick={() => void handleDownloadVehicleDoc(doc, false)}
+                              title={`Download ${doc.name}`}
+                              aria-label={`Download ${doc.name}`}
+                              className="rounded-lg border border-border p-1.5 text-muted transition-colors hover:border-brand-400 hover:text-brand-600 disabled:opacity-50"
+                            >
+                              <Download className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        )}
                       </div>
                     </div>
                   );
@@ -396,15 +471,47 @@ export function VehicleDetailPage() {
             )}
           </div>
 
-          <div className="haulora-card p-5">
-            <h2 className="text-base font-semibold text-ink">Attach New Document</h2>
-            <p className="mt-1 mb-4 text-xs text-muted">
-              Add renewed insurance policies, DOT certificates, or hazmat permits.
-            </p>
+          <div className="haulora-card p-5 space-y-4">
+            <div>
+              <h2 className="text-base font-semibold text-ink">Attach New Document</h2>
+              <p className="mt-1 text-xs text-muted">
+                Add renewed insurance policies, DOT certificates, or hazmat permits.
+              </p>
+            </div>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-1">
+              <label className="block text-xs font-medium text-ink">
+                Document Category
+                <select
+                  value={docCategory}
+                  onChange={(e) => setDocCategory(e.target.value as VehicleDocument['category'])}
+                  disabled={!canManageVehicles || uploadDocMutation.isPending}
+                  className="haulora-input mt-1 text-xs"
+                >
+                  {VEHICLE_DOC_CATEGORIES.map((category) => (
+                    <option key={category} value={category}>
+                      {category}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="block text-xs font-medium text-ink">
+                Expiration Date
+                <input
+                  type="date"
+                  value={docExpiresAt}
+                  onChange={(e) => setDocExpiresAt(e.target.value)}
+                  disabled={!canManageVehicles || uploadDocMutation.isPending}
+                  className="haulora-input mt-1 text-xs"
+                />
+              </label>
+            </div>
             <FileUpload
               files={[]}
+              accept=".pdf,.png,.jpg,.jpeg"
+              helperText="PDF, PNG, or JPG up to 10 MB"
+              disabled={!canManageVehicles || uploadDocMutation.isPending}
               onAddFiles={(files) => void handleAttachDocuments(files)}
-              label="Upload compliance PDF"
+              label={uploadDocMutation.isPending ? 'Uploading document...' : 'Upload compliance file'}
             />
           </div>
         </div>

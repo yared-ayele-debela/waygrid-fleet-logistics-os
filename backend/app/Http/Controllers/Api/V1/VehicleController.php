@@ -12,10 +12,13 @@ use App\Http\Resources\VehicleDocumentResource;
 use App\Http\Resources\VehicleResource;
 use App\Http\Resources\WorkOrderResource;
 use App\Models\Vehicle;
+use App\Models\VehicleDocument;
 use App\Services\VehicleService;
 use App\Traits\ApiResponder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Storage;
+use Symfony\Component\HttpFoundation\StreamedResponse;
 
 class VehicleController extends Controller
 {
@@ -90,6 +93,31 @@ class VehicleController extends Controller
         );
 
         return $this->createdResponse(new VehicleDocumentResource($document));
+    }
+
+    public function downloadDocument(
+        Request $request,
+        Vehicle $vehicle,
+        VehicleDocument $document,
+    ): StreamedResponse|JsonResponse {
+        $this->authorize('view', $vehicle);
+        abort_if($document->vehicle_id !== $vehicle->id, 404);
+
+        if (! $document->file_path || ! Storage::disk('public')->exists($document->file_path)) {
+            return $this->errorResponse('Document file is not available for download.', 404, 'FILE_NOT_FOUND');
+        }
+
+        $extension = pathinfo($document->file_path, PATHINFO_EXTENSION);
+        $baseName = $document->name ?: basename($document->file_path);
+        $downloadName = $extension && ! str_ends_with(strtolower($baseName), '.'.strtolower($extension))
+            ? "{$baseName}.{$extension}"
+            : $baseName;
+
+        if ($request->boolean('inline')) {
+            return Storage::disk('public')->response($document->file_path, $downloadName);
+        }
+
+        return Storage::disk('public')->download($document->file_path, $downloadName);
     }
 
     public function trips(Request $request, Vehicle $vehicle): JsonResponse

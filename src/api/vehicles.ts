@@ -48,6 +48,10 @@ export interface VehicleInput {
   fuelType: Vehicle['fuelType'];
 }
 
+export interface VehicleDocumentUploadInput extends Omit<VehicleDocument, 'id'> {
+  file?: File;
+}
+
 export interface VehicleDetailPayload {
   vehicle: Vehicle;
   trips: Shipment[];
@@ -145,6 +149,9 @@ function mapApiDocument(raw: ApiVehicleDocument): VehicleDocument {
     fileName: raw.filePath.split('/').pop() ?? raw.filePath,
     uploadedAt: (raw.createdAt ?? new Date().toISOString()).slice(0, 10),
     expiresAt: raw.expiresAt,
+    hasFile: Boolean(raw.hasFile),
+    fileUrl: raw.fileUrl ?? null,
+    downloadUrl: raw.downloadUrl ?? null,
   };
 }
 
@@ -608,27 +615,94 @@ export const vehiclesApi = {
     return { deletedId: id };
   },
 
-  /** POST /api/v1/vehicles/:id/documents */
+  /** POST /api/v1/vehicles/:id/documents (multipart/form-data when File provided) */
   addDocument: async (
     vehicleId: string,
-    doc: Omit<VehicleDocument, 'id'>,
+    doc: VehicleDocumentUploadInput,
   ): Promise<VehicleDocument> => {
     if (USE_MOCKS) {
       return mockRequest(() => {
         const vehicle = mockDb.vehicles.find((v) => v.id === vehicleId);
         if (!vehicle) throw new ApiError(`Vehicle "${vehicleId}" not found.`, 404, 'NOT_FOUND');
-        const created: VehicleDocument = { ...doc, id: `doc-${Date.now().toString(36)}` };
+        const objectUrl = doc.file ? URL.createObjectURL(doc.file) : null;
+        const created: VehicleDocument = {
+          id: `doc-${Date.now().toString(36)}`,
+          name: doc.name,
+          category: doc.category,
+          fileName: doc.file?.name ?? doc.fileName,
+          uploadedAt: doc.uploadedAt,
+          expiresAt: doc.expiresAt,
+          hasFile: Boolean(doc.file),
+          fileUrl: objectUrl,
+          downloadUrl: objectUrl,
+        };
         vehicle.documents.unshift(created);
         return created;
       });
     }
 
-    const res = await apiClient.post<LaravelEnvelope<unknown>>(`/vehicles/${vehicleId}/documents`, {
-      type: doc.category,
-      name: doc.name,
-      file_path: `documents/vehicles/${doc.fileName}`,
-      expires_at: doc.expiresAt,
-    });
+    const formData = new FormData();
+    formData.append('type', doc.category);
+    formData.append('name', doc.name);
+    formData.append('expires_at', doc.expiresAt);
+    if (doc.file) {
+      formData.append('file', doc.file, doc.file.name);
+    } else {
+      formData.append('file_path', `documents/vehicles/${doc.fileName}`);
+    }
+
+    const res = await apiClient.post<LaravelEnvelope<unknown>>(
+      `/vehicles/${vehicleId}/documents`,
+      formData,
+    );
     return mapApiDocument(toCamelCaseDeep<ApiVehicleDocument>(res.data.data));
+  },
+
+  /** GET /api/v1/vehicles/:id/documents/:documentId/download */
+  downloadDocument: async (
+    vehicleId: string,
+    documentId: string,
+    fileName: string,
+    options: { inline?: boolean; fallbackUrl?: string | null } = {},
+  ): Promise<void> => {
+    if (USE_MOCKS) {
+      if (!options.fallbackUrl) {
+        throw new ApiError('No stored file is attached to this document.', 404, 'FILE_NOT_FOUND');
+      }
+      if (options.inline) {
+        window.open(options.fallbackUrl, '_blank', 'noopener,noreferrer');
+        return;
+      }
+      const link = document.createElement('a');
+      link.href = options.fallbackUrl;
+      link.download = fileName;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      return;
+    }
+
+    const res = await apiClient.get<Blob>(
+      `/vehicles/${vehicleId}/documents/${documentId}/download`,
+      {
+        params: options.inline ? { inline: 1 } : undefined,
+        responseType: 'blob',
+      },
+    );
+
+    const blobUrl = URL.createObjectURL(res.data);
+    if (options.inline) {
+      window.open(blobUrl, '_blank', 'noopener,noreferrer');
+      window.setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
+      return;
+    }
+
+    const link = document.createElement('a');
+    link.href = blobUrl;
+    link.download = fileName;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(blobUrl), 10_000);
   },
 };

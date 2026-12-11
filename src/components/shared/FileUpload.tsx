@@ -8,6 +8,7 @@ export interface UploadedFileItem {
   sizeKb: number;
   type: string;
   uploadedAt: string;
+  file?: File;
 }
 
 export interface FileUploadProps {
@@ -16,6 +17,8 @@ export interface FileUploadProps {
   onRemoveFile?: (id: string) => void;
   accept?: string;
   maxSizeMb?: number;
+  multiple?: boolean;
+  disabled?: boolean;
   label?: string;
   helperText?: string;
   className?: string;
@@ -27,6 +30,8 @@ export function FileUpload({
   onRemoveFile,
   accept = '.pdf,.png,.jpg,.jpeg,.csv',
   maxSizeMb = 10,
+  multiple = true,
+  disabled = false,
   label = 'Upload documents',
   helperText = 'PDF, PNG, JPG or CSV up to 10 MB',
   className,
@@ -51,6 +56,7 @@ export function FileUpload({
         sizeKb: Math.max(1, Math.round(file.size / 1024)),
         type: file.type || 'application/octet-stream',
         uploadedAt: new Date().toISOString(),
+        file,
       });
     }
 
@@ -63,29 +69,34 @@ export function FileUpload({
     <div className={cn('space-y-3', className)}>
       <div
         role="button"
-        tabIndex={0}
-        onClick={() => inputRef.current?.click()}
+        tabIndex={disabled ? -1 : 0}
+        aria-disabled={disabled}
+        onClick={() => {
+          if (!disabled) inputRef.current?.click();
+        }}
         onKeyDown={(e) => {
-          if (e.key === 'Enter' || e.key === ' ') {
+          if (!disabled && (e.key === 'Enter' || e.key === ' ')) {
             e.preventDefault();
             inputRef.current?.click();
           }
         }}
         onDragOver={(e) => {
           e.preventDefault();
-          setDragging(true);
+          if (!disabled) setDragging(true);
         }}
         onDragLeave={() => setDragging(false)}
         onDrop={(e) => {
           e.preventDefault();
           setDragging(false);
-          processFiles(e.dataTransfer.files);
+          if (!disabled) processFiles(e.dataTransfer.files);
         }}
         className={cn(
-          'flex flex-col items-center justify-center rounded-2xl border-2 border-dashed px-5 py-7 text-center transition-colors cursor-pointer',
-          dragging
-            ? 'border-brand-500 bg-brand-50/70 dark:bg-brand-950/30'
-            : 'border-border bg-subtle/50 hover:border-brand-400',
+          'flex flex-col items-center justify-center rounded-2xl border-2 border-dashed px-5 py-7 text-center transition-colors',
+          disabled
+            ? 'border-border bg-subtle/40 opacity-60 cursor-not-allowed'
+            : dragging
+              ? 'border-brand-500 bg-brand-50/70 dark:bg-brand-950/30 cursor-pointer'
+              : 'border-border bg-subtle/50 hover:border-brand-400 cursor-pointer',
         )}
       >
         <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-brand-100 text-brand-700 dark:bg-brand-950 dark:text-brand-300">
@@ -99,7 +110,8 @@ export function FileUpload({
         <input
           ref={inputRef}
           type="file"
-          multiple
+          multiple={multiple}
+          disabled={disabled}
           accept={accept}
           onChange={(e) => {
             processFiles(e.target.files);
