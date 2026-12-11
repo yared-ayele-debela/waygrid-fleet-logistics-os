@@ -11,6 +11,8 @@ use App\Models\FreightUnit;
 use App\Models\Location;
 use App\Models\ProofOfDelivery;
 use App\Models\Shipment;
+use App\Models\ShipmentStop;
+use App\Models\ShipmentTrackingLink;
 use App\Models\User;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Http\Request;
@@ -38,7 +40,7 @@ class ShipmentService
     public function list(Request $request): LengthAwarePaginator
     {
         return Shipment::query()
-            ->with(['origin', 'destination', 'vehicle', 'driver.user', 'dispatcher', 'proofOfDelivery'])
+            ->with(['origin', 'destination', 'vehicle', 'driver.user', 'dispatcher', 'proofOfDelivery', 'activeTrackingLink'])
             ->withCount('freightUnits')
             ->withSum('freightUnits', 'weight_kg')
             ->filterQuery($request, [
@@ -50,7 +52,17 @@ class ShipmentService
                     'destination_id' => 'destination_id',
                     'region' => fn ($q, $val) => $q->whereHas('origin', fn ($oq) => $oq->where('region', $val)),
                 ],
-                'sorts' => ['reference', 'status', 'scheduled_start', 'scheduled_end', 'progress_percent', 'revenue', 'created_at'],
+                'sorts' => [
+                    'reference',
+                    'status',
+                    'scheduled_start',
+                    'scheduled_end',
+                    'progress_percent',
+                    'revenue',
+                    'distance_km',
+                    'freight_units_sum_weight_kg',
+                    'created_at',
+                ],
                 'searchable' => ['reference', 'customer_name', 'origin.city', 'destination.city', 'vehicle.plate', 'driver.user.name'],
                 'default_sort' => '-scheduled_start',
             ])
@@ -134,13 +146,57 @@ class ShipmentService
                     : DispatchStatus::Unassigned->value,
             ]);
 
+            // Auto-create shareable customer tracking link and initial pickup/delivery stops
+            $defaultExpiryDays = (int) config('haulora.tracking.default_expiry_days', 30);
+            ShipmentTrackingLink::create([
+                'shipment_id' => $shipment->id,
+                'is_active' => true,
+                'allow_documents' => true,
+                'expires_at' => $defaultExpiryDays > 0 ? now()->addDays($defaultExpiryDays) : null,
+                'created_by' => $actor->id,
+            ]);
+
+            ShipmentStop::create([
+                'shipment_id' => $shipment->id,
+                'sequence' => 1,
+                'type' => 'pickup',
+                'location_id' => $origin->id,
+                'name' => $origin->name,
+                'address' => $origin->address,
+                'city' => $origin->city,
+                'country' => $origin->country,
+                'lat' => $origin->lat,
+                'lng' => $origin->lng,
+                'status' => $initialStatus === ShipmentStatus::Loading->value ? 'arrived' : 'pending',
+                'planned_arrival_at' => $shipment->scheduled_start?->copy()->subMinutes(45),
+                'planned_departure_at' => $shipment->scheduled_start,
+                'notes' => 'Origin pickup & loading dock.',
+            ]);
+
+            ShipmentStop::create([
+                'shipment_id' => $shipment->id,
+                'sequence' => 2,
+                'type' => 'delivery',
+                'location_id' => $destination->id,
+                'name' => $destination->name,
+                'address' => $destination->address,
+                'city' => $destination->city,
+                'country' => $destination->country,
+                'lat' => $destination->lat,
+                'lng' => $destination->lng,
+                'status' => 'pending',
+                'planned_arrival_at' => $shipment->scheduled_end,
+                'planned_departure_at' => $shipment->scheduled_end?->copy()->addMinutes(45),
+                'notes' => 'Consignee delivery dock & e-POD capture.',
+            ]);
+
             activity('shipments')
                 ->causedBy($actor)
                 ->performedOn($shipment)
                 ->withProperties(['status' => $initialStatus])
                 ->log("Created shipment {$shipment->reference}");
 
-            return $shipment->load(['origin', 'destination', 'vehicle', 'driver.user', 'freightUnits']);
+            return $shipment->load(['origin', 'destination', 'vehicle', 'driver.user', 'freightUnits', 'activeTrackingLink', 'stops']);
         });
     }
 

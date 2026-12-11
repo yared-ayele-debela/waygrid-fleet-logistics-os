@@ -47,6 +47,14 @@ class AppServiceProvider extends ServiceProvider
             return Limit::perMinute(120)->by((string) ($request->user()?->id ?: $request->ip()));
         });
 
+        RateLimiter::for('public-tracking', function (Request $request): Limit {
+            return Limit::perMinute(60)->by($request->ip());
+        });
+
+        RateLimiter::for('public-subscribe', function (Request $request): Limit {
+            return Limit::perMinute(10)->by($request->ip().'|'.(string) $request->route('token'));
+        });
+
         Scramble::configure()
             ->withDocumentTransformers(function (OpenApi $openApi): void {
                 $openApi->secure(

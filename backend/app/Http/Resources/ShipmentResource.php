@@ -36,6 +36,8 @@ class ShipmentResource extends BaseResource
                     : 0.0),
             'documents' => ShipmentDocumentResource::collection($this->whenLoaded('documents')),
             'proof_of_delivery' => new ProofOfDeliveryResource($this->whenLoaded('proofOfDelivery')),
+            'tracking_link' => new ShipmentTrackingLinkResource($this->whenLoaded('activeTrackingLink')),
+            'stops' => ShipmentStopResource::collection($this->whenLoaded('stops')),
             'scheduled_start' => $this->scheduled_start?->toIso8601String(),
             'scheduled_end' => $this->scheduled_end?->toIso8601String(),
             'actual_start' => $this->actual_start?->toIso8601String(),

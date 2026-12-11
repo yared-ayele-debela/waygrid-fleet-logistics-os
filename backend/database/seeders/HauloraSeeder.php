@@ -28,6 +28,9 @@ use App\Models\MaintenanceSchedule;
 use App\Models\NotificationRule;
 use App\Models\ProofOfDelivery;
 use App\Models\Shipment;
+use App\Models\ShipmentNotificationSubscription;
+use App\Models\ShipmentStop;
+use App\Models\ShipmentTrackingLink;
 use App\Models\User;
 use App\Models\Vehicle;
 use App\Models\VehicleDocument;
@@ -431,6 +434,111 @@ class HauloraSeeder extends Seeder
                     'photo_path' => "pod/photos/{$shipment->reference}.jpg",
                     'notes' => 'Received intact with unbroken seal.',
                     'delivered_at' => $scheduledEnd,
+                ]);
+            }
+
+            // Shareable customer tracking link
+            ShipmentTrackingLink::create([
+                'shipment_id' => $shipment->id,
+                'is_active' => true,
+                'allow_documents' => true,
+                'expires_at' => now()->addDays(45),
+                'view_count' => ($i % 9) + 1,
+                'last_viewed_at' => $i % 3 === 0 ? now()->subMinutes(15 + $i) : null,
+                'created_by' => $dispatcher->id,
+            ]);
+
+            // Multi-stop progress sequence (Pickup -> Mid-Corridor Checkpoint -> Delivery)
+            $midLat = round(($pair['origin']->lat + $pair['destination']->lat) / 2, 7);
+            $midLng = round(($pair['origin']->lng + $pair['destination']->lng) / 2, 7);
+            $midPlanned = (clone $scheduledStart)->addMinutes((int) round($scheduledStart->diffInMinutes($scheduledEnd) / 2));
+
+            $pickupStatus = match ($status) {
+                ShipmentStatus::Queued->value, ShipmentStatus::Scheduled->value => 'pending',
+                ShipmentStatus::Loading->value => 'arrived',
+                default => 'completed',
+            };
+            $waypointStatus = match ($status) {
+                ShipmentStatus::Delivered->value => 'completed',
+                ShipmentStatus::Delayed->value => 'delayed',
+                ShipmentStatus::InTransit->value => $progress >= 60 ? 'completed' : 'approaching',
+                default => 'pending',
+            };
+            $deliveryStatus = match ($status) {
+                ShipmentStatus::Delivered->value => 'completed',
+                ShipmentStatus::Delayed->value => 'delayed',
+                ShipmentStatus::InTransit->value => $progress >= 75 ? 'approaching' : 'pending',
+                default => 'pending',
+            };
+
+            ShipmentStop::create([
+                'shipment_id' => $shipment->id,
+                'sequence' => 1,
+                'type' => 'pickup',
+                'location_id' => $pair['origin']->id,
+                'name' => $pair['origin']->name,
+                'address' => $pair['origin']->address,
+                'city' => $pair['origin']->city,
+                'country' => $pair['origin']->country,
+                'lat' => $pair['origin']->lat,
+                'lng' => $pair['origin']->lng,
+                'status' => $pickupStatus,
+                'planned_arrival_at' => (clone $scheduledStart)->subMinutes(45),
+                'planned_departure_at' => $scheduledStart,
+                'actual_arrival_at' => in_array($pickupStatus, ['arrived', 'completed'], true) ? (clone $scheduledStart)->subMinutes(30) : null,
+                'actual_departure_at' => $pickupStatus === 'completed' ? $scheduledStart : null,
+                'notes' => 'Origin loading dock & BOL seal check.',
+            ]);
+
+            ShipmentStop::create([
+                'shipment_id' => $shipment->id,
+                'sequence' => 2,
+                'type' => $corridor['region'] === 'EU' ? 'customs' : 'waypoint',
+                'name' => $corridor['region'] === 'EU'
+                    ? "{$corridor['code']} Corridor Customs & Weighbridge"
+                    : "{$corridor['code']} Corridor Relay Checkpoint",
+                'address' => "Interstate Corridor {$corridor['code']}",
+                'city' => $pair['origin']->city.' – '.$pair['destination']->city,
+                'country' => $pair['origin']->country,
+                'lat' => $midLat,
+                'lng' => $midLng,
+                'status' => $waypointStatus,
+                'planned_arrival_at' => $midPlanned,
+                'planned_departure_at' => (clone $midPlanned)->addMinutes(30),
+                'actual_arrival_at' => in_array($waypointStatus, ['completed', 'delayed'], true) ? $midPlanned : null,
+                'actual_departure_at' => $waypointStatus === 'completed' ? (clone $midPlanned)->addMinutes(25) : null,
+                'notes' => $waypointStatus === 'delayed' ? 'Checkpoint queue / weather delay reported.' : 'Scheduled corridor check-in.',
+            ]);
+
+            ShipmentStop::create([
+                'shipment_id' => $shipment->id,
+                'sequence' => 3,
+                'type' => 'delivery',
+                'location_id' => $pair['destination']->id,
+                'name' => $pair['destination']->name,
+                'address' => $pair['destination']->address,
+                'city' => $pair['destination']->city,
+                'country' => $pair['destination']->country,
+                'lat' => $pair['destination']->lat,
+                'lng' => $pair['destination']->lng,
+                'status' => $deliveryStatus,
+                'planned_arrival_at' => $scheduledEnd,
+                'planned_departure_at' => (clone $scheduledEnd)->addMinutes(45),
+                'actual_arrival_at' => $deliveryStatus === 'completed' ? $scheduledEnd : null,
+                'actual_departure_at' => $deliveryStatus === 'completed' ? (clone $scheduledEnd)->addMinutes(20) : null,
+                'notes' => 'Consignee dock unloading & e-POD capture.',
+            ]);
+
+            if ($i < 12) {
+                $slug = strtolower(preg_replace('/[^a-zA-Z0-9]+/', '.', $shipment->customer_name ?? 'customer'));
+                ShipmentNotificationSubscription::create([
+                    'shipment_id' => $shipment->id,
+                    'channel' => 'email',
+                    'recipient' => "logistics@{$slug}.example.com",
+                    'recipient_name' => $shipment->customer_name.' Receiving',
+                    'events' => ['pickup', 'delay', 'delivery'],
+                    'enabled' => true,
+                    'created_by' => $dispatcher->id,
                 ]);
             }
 

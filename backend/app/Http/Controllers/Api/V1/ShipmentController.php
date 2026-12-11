@@ -17,10 +17,13 @@ use App\Http\Resources\ShipmentResource;
 use App\Models\FreightUnit;
 use App\Models\Location;
 use App\Models\Shipment;
+use App\Models\ShipmentDocument;
 use App\Services\ShipmentService;
 use App\Traits\ApiResponder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Storage;
+use Symfony\Component\HttpFoundation\StreamedResponse;
 
 class ShipmentController extends Controller
 {
@@ -80,6 +83,8 @@ class ShipmentController extends Controller
             'freightUnits',
             'documents',
             'proofOfDelivery',
+            'activeTrackingLink',
+            'stops',
         ]);
 
         return $this->successResponse(new ShipmentResource($shipment));
@@ -152,7 +157,7 @@ class ShipmentController extends Controller
             'name' => ['required', 'string', 'max:200'],
             'type' => ['sometimes', 'string', 'max:48'],
             'size_kb' => ['sometimes', 'integer', 'min:0'],
-            'file' => ['nullable', 'file', 'max:10240'],
+            'file' => ['nullable', 'file', 'mimes:pdf,jpg,jpeg,png,csv', 'max:10240'],
         ]);
 
         $file = $request->file('file');
@@ -168,6 +173,31 @@ class ShipmentController extends Controller
         ]);
 
         return $this->createdResponse(new ShipmentDocumentResource($document));
+    }
+
+    public function downloadDocument(
+        Request $request,
+        Shipment $shipment,
+        ShipmentDocument $document,
+    ): StreamedResponse|JsonResponse {
+        $this->authorize('view', $shipment);
+        abort_if($document->shipment_id !== $shipment->id, 404);
+
+        if (! $document->file_path || ! Storage::disk('public')->exists($document->file_path)) {
+            return $this->errorResponse('Shipment document file is not available for download.', 404, 'FILE_NOT_FOUND');
+        }
+
+        $extension = pathinfo($document->file_path, PATHINFO_EXTENSION);
+        $baseName = $document->name ?: basename($document->file_path);
+        $downloadName = $extension && ! str_ends_with(strtolower($baseName), '.'.strtolower($extension))
+            ? "{$baseName}.{$extension}"
+            : $baseName;
+
+        if ($request->boolean('inline')) {
+            return Storage::disk('public')->response($document->file_path, $downloadName);
+        }
+
+        return Storage::disk('public')->download($document->file_path, $downloadName);
     }
 
     // Nested apiResource /shipments/{shipment}/freight-units

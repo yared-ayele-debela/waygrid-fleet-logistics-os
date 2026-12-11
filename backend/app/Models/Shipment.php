@@ -120,6 +120,34 @@ class Shipment extends Model
         return $this->hasMany(Alert::class);
     }
 
+    public function trackingLinks(): HasMany
+    {
+        return $this->hasMany(ShipmentTrackingLink::class);
+    }
+
+    public function activeTrackingLink(): HasOne
+    {
+        return $this->hasOne(ShipmentTrackingLink::class)
+            ->where('is_active', true)
+            ->whereNull('revoked_at')
+            ->latestOfMany();
+    }
+
+    public function stops(): HasMany
+    {
+        return $this->hasMany(ShipmentStop::class)->orderBy('sequence');
+    }
+
+    public function notificationSubscriptions(): HasMany
+    {
+        return $this->hasMany(ShipmentNotificationSubscription::class)->latest();
+    }
+
+    public function notificationLogs(): HasMany
+    {
+        return $this->hasMany(ShipmentNotificationLog::class)->latest();
+    }
+
     public function scopeOverlappingWindow(Builder $query, mixed $start, mixed $end): Builder
     {
         return $query

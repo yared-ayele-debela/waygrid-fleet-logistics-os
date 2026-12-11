@@ -10,9 +10,11 @@ use App\Http\Controllers\Api\V1\GeofenceController;
 use App\Http\Controllers\Api\V1\LeadController;
 use App\Http\Controllers\Api\V1\LoadPlanController;
 use App\Http\Controllers\Api\V1\MaintenanceController;
+use App\Http\Controllers\Api\V1\PublicTrackingController;
 use App\Http\Controllers\Api\V1\ReportController;
 use App\Http\Controllers\Api\V1\SettingsController;
 use App\Http\Controllers\Api\V1\ShipmentController;
+use App\Http\Controllers\Api\V1\ShipmentTrackingPortalController;
 use App\Http\Controllers\Api\V1\TrackingController;
 use App\Http\Controllers\Api\V1\VehicleController;
 use Illuminate\Support\Facades\Route;
@@ -41,6 +43,25 @@ Route::prefix('v1')->group(function (): void {
         ->middleware('throttle:auth')
         ->name('api.v1.leads.store');
 
+    // Public Customer Tracking Portal (tokenized, no login required)
+    Route::prefix('public/track/{token}')->middleware('throttle:public-tracking')->group(function (): void {
+        Route::get('/', [PublicTrackingController::class, 'show'])
+            ->name('api.v1.public.track.show');
+        Route::get('/documents/bol', [PublicTrackingController::class, 'downloadBol'])
+            ->name('api.v1.public.track.documents.bol');
+        Route::get('/documents/pod', [PublicTrackingController::class, 'downloadPod'])
+            ->name('api.v1.public.track.documents.pod');
+        Route::get('/documents/{document}', [PublicTrackingController::class, 'downloadDocument'])
+            ->name('api.v1.public.track.documents.download');
+        Route::get('/pod/signature', [PublicTrackingController::class, 'podSignature'])
+            ->name('api.v1.public.track.pod.signature');
+        Route::get('/pod/photo', [PublicTrackingController::class, 'podPhoto'])
+            ->name('api.v1.public.track.pod.photo');
+        Route::post('/subscribe', [PublicTrackingController::class, 'subscribe'])
+            ->middleware('throttle:public-subscribe')
+            ->name('api.v1.public.track.subscribe');
+    });
+
     // GPS Telemetry Device Ingest (API Key authenticated, high rate limit)
     Route::post('/tracking/positions', [TrackingController::class, 'ingestPosition'])
         ->middleware(['gps.api_key', 'throttle:gps-ingest'])
@@ -62,12 +83,16 @@ Route::prefix('v1')->group(function (): void {
             Route::get('/activity', [DashboardController::class, 'activity']);
             Route::get('/alerts', [DashboardController::class, 'alerts']);
         });
+        Route::patch('/alerts/{alert}/resolve', [DashboardController::class, 'resolveAlert'])
+            ->name('api.v1.alerts.resolve');
 
         // Vehicles + Trucks Management (Bays, Load Plans, Gantt)
         Route::apiResource('vehicles', VehicleController::class);
         Route::prefix('vehicles/{vehicle}')->group(function (): void {
             Route::get('/documents', [VehicleController::class, 'documents']);
             Route::post('/documents', [VehicleController::class, 'storeDocument']);
+            Route::get('/documents/{document}/download', [VehicleController::class, 'downloadDocument'])
+                ->name('api.v1.vehicles.documents.download');
             Route::get('/trips', [VehicleController::class, 'trips']);
             Route::get('/maintenance', [VehicleController::class, 'maintenance']);
             Route::get('/fuel', [VehicleController::class, 'fuel']);
@@ -117,6 +142,25 @@ Route::prefix('v1')->group(function (): void {
             Route::get('/timeline', [ShipmentController::class, 'timeline']);
             Route::post('/proof-of-delivery', [ShipmentController::class, 'storeProofOfDelivery']);
             Route::post('/documents', [ShipmentController::class, 'storeDocument']);
+            Route::get('/documents/{document}/download', [ShipmentController::class, 'downloadDocument'])
+                ->name('api.v1.shipments.documents.download');
+
+            // Customer Tracking Portal Link, Stops & Automated Notifications
+            Route::get('/tracking-portal', [ShipmentTrackingPortalController::class, 'overview']);
+            Route::post('/tracking-link', [ShipmentTrackingPortalController::class, 'createOrRotateLink']);
+            Route::patch('/tracking-link', [ShipmentTrackingPortalController::class, 'updateLink']);
+            Route::delete('/tracking-link', [ShipmentTrackingPortalController::class, 'revokeLink']);
+
+            Route::get('/stops', [ShipmentTrackingPortalController::class, 'stopsIndex']);
+            Route::post('/stops', [ShipmentTrackingPortalController::class, 'stopsStore']);
+            Route::patch('/stops/{stop}', [ShipmentTrackingPortalController::class, 'stopsUpdate']);
+            Route::delete('/stops/{stop}', [ShipmentTrackingPortalController::class, 'stopsDestroy']);
+
+            Route::get('/notifications', [ShipmentTrackingPortalController::class, 'notificationsIndex']);
+            Route::post('/notifications', [ShipmentTrackingPortalController::class, 'notificationsStore']);
+            Route::patch('/notifications/{subscription}', [ShipmentTrackingPortalController::class, 'notificationsUpdate']);
+            Route::delete('/notifications/{subscription}', [ShipmentTrackingPortalController::class, 'notificationsDestroy']);
+            Route::post('/notifications/{subscription}/test', [ShipmentTrackingPortalController::class, 'notificationsTest']);
 
             Route::get('/freight-units', [ShipmentController::class, 'freightUnitsIndex']);
             Route::post('/freight-units', [ShipmentController::class, 'freightUnitsStore']);
@@ -126,8 +170,9 @@ Route::prefix('v1')->group(function (): void {
             Route::delete('/freight-units/{freight_unit}', [ShipmentController::class, 'freightUnitsDestroy']);
         });
 
-        // Global Freight Units
+        // Global Freight Units & Customer Tracking Portals Overview
         Route::get('/freight-units', [FreightUnitController::class, 'index']);
+        Route::get('/tracking-portals', [ShipmentTrackingPortalController::class, 'index']);
 
         // Tracking & Geofences
         Route::prefix('tracking')->group(function (): void {
@@ -169,6 +214,10 @@ Route::prefix('v1')->group(function (): void {
             Route::get('/on-time-rate', [ReportController::class, 'onTimeRate']);
             Route::get('/cost-breakdown', [ReportController::class, 'costBreakdown']);
             Route::get('/driver-ranking', [ReportController::class, 'driverRanking']);
+            Route::get('/exports', [ReportController::class, 'exportsIndex'])
+                ->name('api.v1.reports.exports.index');
+            Route::get('/exports/{export}/download', [ReportController::class, 'downloadExport'])
+                ->name('api.v1.reports.exports.download');
             Route::get('/{type}/export', [ReportController::class, 'export']);
         });
 

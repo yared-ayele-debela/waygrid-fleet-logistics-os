@@ -6,6 +6,7 @@ use App\Enums\DispatchStatus;
 use App\Enums\ShipmentStatus;
 use App\Enums\VehicleStatus;
 use App\Events\DispatchBoardUpdated;
+use App\Events\ShipmentStatusChanged;
 use App\Exceptions\DomainConflictException;
 use App\Http\Resources\DispatchAssignmentResource;
 use App\Jobs\SendDispatchNotificationJob;
@@ -167,20 +168,37 @@ class DispatchService
             $assignment->update($update);
 
             if ($assignment->shipment) {
+                $previousStatus = $assignment->shipment->status instanceof ShipmentStatus
+                    ? $assignment->shipment->status->value
+                    : (string) $assignment->shipment->status;
+
                 $shipmentStatus = match ($targetStatus) {
                     DispatchStatus::Unassigned->value => ShipmentStatus::Queued->value,
                     DispatchStatus::Assigned->value => ShipmentStatus::Scheduled->value,
                     DispatchStatus::EnRoute->value => ShipmentStatus::InTransit->value,
                     DispatchStatus::Completed->value => ShipmentStatus::Delivered->value,
-                    default => $assignment->shipment->status->value,
+                    default => $previousStatus,
                 };
 
-                $assignment->shipment->update([
+                $shipmentUpdate = [
                     'status' => $shipmentStatus,
                     'driver_id' => $targetStatus === DispatchStatus::Unassigned->value ? null : $assignment->driver_id,
                     'vehicle_id' => $targetStatus === DispatchStatus::Unassigned->value ? null : $assignment->vehicle_id,
                     'progress_percent' => $targetStatus === DispatchStatus::Completed->value ? 100 : $assignment->shipment->progress_percent,
-                ]);
+                ];
+
+                if ($shipmentStatus === ShipmentStatus::InTransit->value && $assignment->shipment->actual_start === null) {
+                    $shipmentUpdate['actual_start'] = now();
+                }
+                if ($shipmentStatus === ShipmentStatus::Delivered->value && $assignment->shipment->actual_end === null) {
+                    $shipmentUpdate['actual_end'] = now();
+                }
+
+                $assignment->shipment->update($shipmentUpdate);
+
+                if ($previousStatus !== $shipmentStatus) {
+                    event(new ShipmentStatusChanged($assignment->shipment->fresh(), $previousStatus, $shipmentStatus));
+                }
             }
 
             activity('dispatch')
