@@ -83,7 +83,7 @@ class SettingsController extends Controller
         abort_unless($request->user()->can(PermissionName::SettingsManage->value), 403);
         $depot->update($request->validated());
 
-        return $this->successResponse(new DepotResource($depot->fresh()));
+        return $this->successResponse(new DepotResource($depot->fresh()->loadCount('vehicles')));
     }
 
     public function depotsDestroy(Request $request, Depot $depot): JsonResponse
@@ -150,6 +150,15 @@ class SettingsController extends Controller
     public function usersDestroy(Request $request, User $user): JsonResponse
     {
         abort_unless($request->user()->can(PermissionName::SettingsManage->value), 403);
+
+        if ($user->id === $request->user()->id) {
+            return $this->errorResponse(
+                message: 'You cannot delete your own authenticated account.',
+                status: 422,
+                code: 'CANNOT_DELETE_SELF',
+            );
+        }
+
         $user->delete();
 
         return $this->noContentResponse();

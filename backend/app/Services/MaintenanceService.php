@@ -92,8 +92,8 @@ class MaintenanceService
      */
     public function getCalendar(?string $from = null, ?string $to = null): array
     {
-        $fromDate = $from ? Carbon::parse($from) : now()->startOfMonth();
-        $toDate = $to ? Carbon::parse($to) : now()->endOfMonth();
+        $fromDate = $from ? Carbon::parse($from)->startOfDay() : now()->startOfMonth()->startOfDay();
+        $toDate = $to ? Carbon::parse($to)->endOfDay() : now()->endOfMonth()->endOfDay();
 
         $orders = WorkOrder::with('vehicle')
             ->whereBetween('scheduled_at', [$fromDate, $toDate])

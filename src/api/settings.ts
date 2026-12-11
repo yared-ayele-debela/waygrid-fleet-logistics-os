@@ -32,6 +32,14 @@ export interface IntegrationItem {
   lastSync: string | null;
 }
 
+export interface UpdateUserInput {
+  name: string;
+  email: string;
+  role: UserRole;
+  password?: string;
+  depotId?: string;
+}
+
 export interface SettingsPayload {
   company: CompanySettings;
   depots: Depot[];
@@ -94,11 +102,13 @@ export const settingsApi = {
     for (const r of rulesRaw) {
       const existing = groupedRules.get(r.event) ?? {
         id: String(r.id),
+        ruleIds: [],
         name: r.event.replace(/\./g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()),
         event: r.event,
         channels: { email: false, sms: false, inApp: false },
         enabled: r.enabled,
       };
+      existing.ruleIds = [...(existing.ruleIds ?? []), String(r.id)];
       if (r.channel === 'email') existing.channels.email = r.enabled;
       if (r.channel === 'sms') existing.channels.sms = r.enabled;
       if (r.channel === 'in_app') existing.channels.inApp = r.enabled;
@@ -194,6 +204,50 @@ export const settingsApi = {
     return mapApiDepot(toCamelCaseDeep<ApiDepot>(res.data.data));
   },
 
+  /** PUT /api/v1/depots/:id */
+  updateDepot: async (
+    depotId: string,
+    input: Partial<Omit<Depot, 'id' | 'activeTrucks'>>,
+  ): Promise<Depot> => {
+    if (USE_MOCKS) {
+      return mockRequest(() => {
+        const idx = mockDb.depots.findIndex((d) => d.id === depotId);
+        if (idx === -1) throw new ApiError('Depot not found.', 404, 'NOT_FOUND');
+        mockDb.depots[idx] = { ...mockDb.depots[idx], ...input };
+        return mockDb.depots[idx];
+      });
+    }
+
+    const payload: Record<string, unknown> = {};
+    if (input.name !== undefined) payload.name = input.name;
+    if (input.code !== undefined) payload.code = input.code.toUpperCase();
+    if (input.city !== undefined || input.country !== undefined) {
+      payload.address = `${input.city ?? ''}, ${input.country ?? ''}`.replace(/^,\s*|,\s*$/g, '');
+    }
+    if (input.city !== undefined) payload.city = input.city;
+    if (input.country !== undefined) payload.country = input.country;
+    if (input.region !== undefined) payload.region = input.region;
+    if (input.lat !== undefined) payload.lat = Number(input.lat);
+    if (input.lng !== undefined) payload.lng = Number(input.lng);
+    if (input.capacityTrucks !== undefined) payload.capacity_trucks = Number(input.capacityTrucks);
+
+    const res = await apiClient.put<LaravelEnvelope<unknown>>(`/depots/${depotId}`, payload);
+    return mapApiDepot(toCamelCaseDeep<ApiDepot>(res.data.data));
+  },
+
+  /** DELETE /api/v1/depots/:id */
+  deleteDepot: async (depotId: string): Promise<{ deletedId: string }> => {
+    if (USE_MOCKS) {
+      return mockRequest(() => {
+        mockDb.depots = mockDb.depots.filter((d) => d.id !== depotId);
+        return { deletedId: depotId };
+      });
+    }
+
+    await apiClient.delete(`/depots/${depotId}`);
+    return { deletedId: depotId };
+  },
+
   /** PUT /api/v1/users/:id/role */
   updateUserRole: async (userId: string, role: UserRole): Promise<User> => {
     if (USE_MOCKS) {
@@ -262,6 +316,69 @@ export const settingsApi = {
     };
   },
 
+  /** PUT /api/v1/users/:id */
+  updateUser: async (userId: string, input: UpdateUserInput): Promise<User> => {
+    if (USE_MOCKS) {
+      return mockRequest(() => {
+        const idx = mockUsers.findIndex((u) => u.id === userId);
+        if (idx === -1) throw new ApiError('User not found.', 404, 'NOT_FOUND');
+        const parts = input.name.trim().split(/\s+/);
+        const initials =
+          parts.length >= 2
+            ? `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase()
+            : input.name.slice(0, 2).toUpperCase();
+        mockUsers[idx] = {
+          ...mockUsers[idx],
+          name: input.name,
+          email: input.email,
+          role: input.role,
+          depotId: input.depotId ?? mockUsers[idx].depotId,
+          avatarInitials: initials,
+        };
+        return mockUsers[idx];
+      });
+    }
+
+    const payload: Record<string, unknown> = {
+      name: input.name,
+      email: input.email,
+      role: input.role,
+    };
+    if (input.password && input.password.trim().length > 0) {
+      payload.password = input.password;
+    }
+
+    const res = await apiClient.put<LaravelEnvelope<unknown>>(`/users/${userId}`, payload);
+    const u = toCamelCaseDeep<ApiAdminUser>(res.data.data);
+    const parts = u.name.trim().split(/\s+/);
+    return {
+      id: String(u.id),
+      name: u.name,
+      email: u.email,
+      role: u.role,
+      avatarInitials:
+        parts.length >= 2
+          ? `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase()
+          : u.name.slice(0, 2).toUpperCase(),
+      depotId: input.depotId ?? '',
+      phone: '',
+      status: 'active',
+    };
+  },
+
+  /** DELETE /api/v1/users/:id */
+  deleteUser: async (userId: string): Promise<{ deletedId: string }> => {
+    if (USE_MOCKS) {
+      return mockRequest(() => {
+        mockUsers = mockUsers.filter((u) => u.id !== userId);
+        return { deletedId: userId };
+      });
+    }
+
+    await apiClient.delete(`/users/${userId}`);
+    return { deletedId: userId };
+  },
+
   /** Upsert notification channels via POST /api/v1/notification-rules or update single row */
   updateNotificationRule: async (
     ruleId: string,
@@ -314,6 +431,22 @@ export const settingsApi = {
       channels: patch.channels ?? { email: true, sms: false, inApp: true },
       enabled: patch.enabled ?? true,
     };
+  },
+
+  /** DELETE /api/v1/notification-rules/:id (deletes all channel rows for a grouped event rule) */
+  deleteNotificationRule: async (rule: NotificationRule): Promise<{ deletedId: string }> => {
+    if (USE_MOCKS) {
+      return mockRequest(() => {
+        mockDb.notificationRules = mockDb.notificationRules.filter((r) => r.id !== rule.id);
+        return { deletedId: rule.id };
+      });
+    }
+
+    const idsToDelete =
+      rule.ruleIds && rule.ruleIds.length > 0 ? rule.ruleIds : [rule.id];
+
+    await Promise.all(idsToDelete.map((id) => apiClient.delete(`/notification-rules/${id}`)));
+    return { deletedId: rule.id };
   },
 
   /** PUT /api/v1/settings/company (toggles integration key) */

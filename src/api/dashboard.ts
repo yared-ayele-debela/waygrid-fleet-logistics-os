@@ -148,7 +148,7 @@ export const dashboardApi = {
               ? mockDb.geofences
               : mockDb.geofences.filter((g) => (region === 'EU' ? g.lng > -10 : g.lng < -10)),
           recentActivity: mockDb.activities,
-          topAlerts: mockDb.alerts,
+          topAlerts: mockDb.alerts.filter((a) => !a.read),
         };
       });
     }
@@ -265,7 +265,7 @@ export const dashboardApi = {
   /** Lightweight alerts feed for Header notification bell */
   getAlerts: async (limit = 10): Promise<AlertItem[]> => {
     if (USE_MOCKS) {
-      return mockRequest(() => mockDb.alerts.slice(0, limit));
+      return mockRequest(() => mockDb.alerts.filter((a) => !a.read).slice(0, limit));
     }
 
     const res = await apiClient.get<LaravelEnvelope<unknown[]>>('/dashboard/alerts', {
@@ -289,5 +289,25 @@ export const dashboardApi = {
       createdAt: a.createdAt,
       read: a.resolvedAt !== null,
     }));
+  },
+
+  /** PATCH /api/v1/alerts/:id/resolve */
+  resolveAlert: async (alertId: string): Promise<{ id: string; resolvedAt: string }> => {
+    if (USE_MOCKS) {
+      return mockRequest(() => {
+        const target = mockDb.alerts.find((a) => a.id === alertId);
+        if (target) {
+          target.read = true;
+        }
+        return { id: alertId, resolvedAt: new Date().toISOString() };
+      });
+    }
+
+    const res = await apiClient.patch<LaravelEnvelope<unknown>>(`/alerts/${alertId}/resolve`);
+    const resolved = toCamelCaseDeep<ApiAlert>(res.data.data);
+    return {
+      id: String(resolved.id),
+      resolvedAt: resolved.resolvedAt ?? new Date().toISOString(),
+    };
   },
 };

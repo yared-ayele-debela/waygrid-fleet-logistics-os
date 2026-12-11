@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { settingsApi } from '@/api/settings';
+import { settingsApi, type UpdateUserInput } from '@/api/settings';
 import type { CompanySettings, Depot, NotificationRule, UserRole } from '@/types';
 
 export const settingsKeys = {
@@ -34,6 +34,36 @@ export function useAddDepot() {
   });
 }
 
+export function useUpdateDepot() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      depotId,
+      input,
+    }: {
+      depotId: string;
+      input: Partial<Omit<Depot, 'id' | 'activeTrucks'>>;
+    }) => settingsApi.updateDepot(depotId, input),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: settingsKeys.all });
+      void queryClient.invalidateQueries({ queryKey: ['depots'] });
+      void queryClient.invalidateQueries({ queryKey: ['vehicles'] });
+    },
+  });
+}
+
+export function useDeleteDepot() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (depotId: string) => settingsApi.deleteDepot(depotId),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: settingsKeys.all });
+      void queryClient.invalidateQueries({ queryKey: ['depots'] });
+      void queryClient.invalidateQueries({ queryKey: ['vehicles'] });
+    },
+  });
+}
+
 export function useUpdateUserRole() {
   const queryClient = useQueryClient();
   return useMutation({
@@ -56,6 +86,27 @@ export function useInviteUser() {
   });
 }
 
+export function useUpdateUser() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ userId, input }: { userId: string; input: UpdateUserInput }) =>
+      settingsApi.updateUser(userId, input),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: settingsKeys.all });
+    },
+  });
+}
+
+export function useDeleteUser() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (userId: string) => settingsApi.deleteUser(userId),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: settingsKeys.all });
+    },
+  });
+}
+
 export function useUpdateNotificationRule() {
   const queryClient = useQueryClient();
   return useMutation({
@@ -66,6 +117,16 @@ export function useUpdateNotificationRule() {
       ruleId: string;
       patch: Partial<NotificationRule>;
     }) => settingsApi.updateNotificationRule(ruleId, patch),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: settingsKeys.all });
+    },
+  });
+}
+
+export function useDeleteNotificationRule() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (rule: NotificationRule) => settingsApi.deleteNotificationRule(rule),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: settingsKeys.all });
     },

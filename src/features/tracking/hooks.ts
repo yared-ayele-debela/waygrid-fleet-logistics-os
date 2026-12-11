@@ -1,5 +1,5 @@
-import { useQuery } from '@tanstack/react-query';
-import { trackingApi } from '@/api/tracking';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { trackingApi, type GeofenceInput } from '@/api/tracking';
 import { POLLING_INTERVAL_MS, REVERB_ENABLED } from '@/lib/realtime';
 
 export const trackingKeys = {
@@ -24,5 +24,36 @@ export function useVehiclePlaybackHistory(vehicleId: string | null, from?: strin
     queryKey: trackingKeys.history(vehicleId ?? '', from, to),
     queryFn: () => trackingApi.getVehicleHistory(vehicleId!, from, to),
     enabled: Boolean(vehicleId),
+  });
+}
+
+export function useCreateGeofence() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (input: GeofenceInput) => trackingApi.createGeofence(input),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: trackingKeys.all });
+    },
+  });
+}
+
+export function useUpdateGeofence() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, input }: { id: string; input: Partial<GeofenceInput> }) =>
+      trackingApi.updateGeofence(id, input),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: trackingKeys.all });
+    },
+  });
+}
+
+export function useDeleteGeofence() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => trackingApi.deleteGeofence(id),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: trackingKeys.all });
+    },
   });
 }

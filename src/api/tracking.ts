@@ -7,7 +7,31 @@ import {
   USE_MOCKS,
   type LaravelEnvelope,
 } from './client';
+import { ApiError } from './errors';
 import { mockDb } from './mockDb';
+
+export interface GeofenceInput {
+  name: string;
+  type: Geofence['type'];
+  lat: number;
+  lng: number;
+  radiusMeters: number;
+  color: string;
+}
+
+function mapApiGeofence(g: ApiGeofence): Geofence {
+  return {
+    id: String(g.id),
+    name: g.name,
+    type: (['depot', 'warehouse', 'restricted', 'customer'].includes(g.type)
+      ? g.type
+      : 'depot') as Geofence['type'],
+    lat: g.centerLat,
+    lng: g.centerLng,
+    radiusMeters: g.radiusM,
+    color: g.color || '#7C3AED',
+  };
+}
 
 export interface TrackingVehicleItem {
   vehicle: Vehicle;
@@ -226,19 +250,74 @@ export const trackingApi = {
       };
     });
 
-    const geofences: Geofence[] = rawGeofences.map((g) => ({
-      id: String(g.id),
-      name: g.name,
-      type: (['depot', 'warehouse', 'restricted', 'customer'].includes(g.type)
-        ? g.type
-        : 'depot') as Geofence['type'],
-      lat: g.centerLat,
-      lng: g.centerLng,
-      radiusMeters: g.radiusM,
-      color: g.color,
-    }));
+    const geofences: Geofence[] = rawGeofences.map(mapApiGeofence);
 
     return { vehicles, geofences };
+  },
+
+  /** POST /api/v1/geofences */
+  createGeofence: async (input: GeofenceInput): Promise<Geofence> => {
+    if (USE_MOCKS) {
+      return mockRequest(() => {
+        const created: Geofence = {
+          id: `gf-${Date.now().toString(36)}`,
+          name: input.name,
+          type: input.type,
+          lat: Number(input.lat),
+          lng: Number(input.lng),
+          radiusMeters: Number(input.radiusMeters),
+          color: input.color || '#7C3AED',
+        };
+        mockDb.geofences.unshift(created);
+        return created;
+      });
+    }
+
+    const res = await apiClient.post<LaravelEnvelope<unknown>>('/geofences', {
+      name: input.name,
+      type: input.type,
+      center_lat: Number(input.lat),
+      center_lng: Number(input.lng),
+      radius_m: Math.round(Number(input.radiusMeters)),
+      color: input.color,
+    });
+    return mapApiGeofence(toCamelCaseDeep<ApiGeofence>(res.data.data));
+  },
+
+  /** PUT /api/v1/geofences/:id */
+  updateGeofence: async (id: string, input: Partial<GeofenceInput>): Promise<Geofence> => {
+    if (USE_MOCKS) {
+      return mockRequest(() => {
+        const idx = mockDb.geofences.findIndex((g) => g.id === id);
+        if (idx === -1) throw new ApiError('Geofence not found.', 404, 'NOT_FOUND');
+        mockDb.geofences[idx] = { ...mockDb.geofences[idx], ...input };
+        return mockDb.geofences[idx];
+      });
+    }
+
+    const payload: Record<string, unknown> = {};
+    if (input.name !== undefined) payload.name = input.name;
+    if (input.type !== undefined) payload.type = input.type;
+    if (input.lat !== undefined) payload.center_lat = Number(input.lat);
+    if (input.lng !== undefined) payload.center_lng = Number(input.lng);
+    if (input.radiusMeters !== undefined) payload.radius_m = Math.round(Number(input.radiusMeters));
+    if (input.color !== undefined) payload.color = input.color;
+
+    const res = await apiClient.put<LaravelEnvelope<unknown>>(`/geofences/${id}`, payload);
+    return mapApiGeofence(toCamelCaseDeep<ApiGeofence>(res.data.data));
+  },
+
+  /** DELETE /api/v1/geofences/:id */
+  deleteGeofence: async (id: string): Promise<{ deletedId: string }> => {
+    if (USE_MOCKS) {
+      return mockRequest(() => {
+        mockDb.geofences = mockDb.geofences.filter((g) => g.id !== id);
+        return { deletedId: id };
+      });
+    }
+
+    await apiClient.delete(`/geofences/${id}`);
+    return { deletedId: id };
   },
 
   /** GET /api/v1/tracking/vehicles/:id/history?from=&to= */

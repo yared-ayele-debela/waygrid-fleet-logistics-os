@@ -7,6 +7,7 @@ import {
   Popup,
   TileLayer,
   useMap,
+  useMapEvents,
 } from 'react-leaflet';
 import L from 'leaflet';
 import { cn } from '@/lib/cn';
@@ -43,10 +44,14 @@ export interface MapViewProps {
   markers: MapMarkerItem[];
   routes?: MapRouteLine[];
   geofences?: MapGeofenceCircle[];
+  selectedGeofenceId?: string | null;
   center?: [number, number];
   zoom?: number;
+  focusPoint?: { lat: number; lng: number; zoom?: number; key?: string | number } | null;
   heightClass?: string;
   onMarkerClick?: (id: string) => void;
+  onGeofenceClick?: (id: string) => void;
+  onMapClick?: (lat: number, lng: number) => void;
   fitToMarkers?: boolean;
   className?: string;
 }
@@ -117,14 +122,51 @@ function FitBoundsController({
   return null;
 }
 
+function FocusPointController({
+  focusPoint,
+}: {
+  focusPoint?: { lat: number; lng: number; zoom?: number; key?: string | number } | null;
+}) {
+  const map = useMap();
+
+  useEffect(() => {
+    if (!focusPoint) return;
+    map.flyTo([focusPoint.lat, focusPoint.lng], focusPoint.zoom ?? 10, {
+      duration: 0.7,
+    });
+  }, [map, focusPoint]);
+
+  return null;
+}
+
+function MapClickListener({
+  onMapClick,
+}: {
+  onMapClick?: (lat: number, lng: number) => void;
+}) {
+  useMapEvents({
+    click: (e) => {
+      onMapClick?.(
+        Number(e.latlng.lat.toFixed(5)),
+        Number(e.latlng.lng.toFixed(5)),
+      );
+    },
+  });
+  return null;
+}
+
 export function MapView({
   markers,
   routes = [],
   geofences = [],
+  selectedGeofenceId = null,
   center = [50.1109, 8.6821],
   zoom = 5,
+  focusPoint = null,
   heightClass = 'h-80',
   onMarkerClick,
+  onGeofenceClick,
+  onMapClick,
   fitToMarkers = true,
   className,
 }: MapViewProps) {
@@ -158,28 +200,41 @@ export function MapView({
           url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
         />
 
-        <FitBoundsController markers={markers} enabled={fitToMarkers} />
+        <FitBoundsController markers={markers} enabled={fitToMarkers && !focusPoint} />
+        <FocusPointController focusPoint={focusPoint} />
+        {onMapClick && <MapClickListener onMapClick={onMapClick} />}
 
-        {geofences.map((gf) => (
-          <Circle
-            key={gf.id}
-            center={[gf.lat, gf.lng]}
-            radius={gf.radiusMeters}
-            pathOptions={{
-              color: gf.color ?? '#7C3AED',
-              fillColor: gf.color ?? '#7C3AED',
-              fillOpacity: 0.14,
-              weight: 1.5,
-            }}
-          >
-            <Popup>
-              <div className="text-xs">
-                <p className="font-semibold">{gf.name}</p>
-                <p className="opacity-75">Radius: {(gf.radiusMeters / 1000).toFixed(1)} km</p>
-              </div>
-            </Popup>
-          </Circle>
-        ))}
+        {geofences.map((gf) => {
+          const isSelected = gf.id === selectedGeofenceId;
+          return (
+            <Circle
+              key={gf.id}
+              center={[gf.lat, gf.lng]}
+              radius={gf.radiusMeters}
+              eventHandlers={{
+                click: () => onGeofenceClick?.(gf.id),
+              }}
+              pathOptions={{
+                color: gf.color ?? '#7C3AED',
+                fillColor: gf.color ?? '#7C3AED',
+                fillOpacity: isSelected ? 0.28 : 0.14,
+                weight: isSelected ? 2.8 : 1.5,
+              }}
+            >
+              <Popup>
+                <div className="text-xs">
+                  <p className="font-semibold">{gf.name}</p>
+                  <p className="opacity-75">
+                    Radius:{' '}
+                    {gf.radiusMeters >= 1000
+                      ? `${(gf.radiusMeters / 1000).toFixed(1)} km`
+                      : `${gf.radiusMeters} m`}
+                  </p>
+                </div>
+              </Popup>
+            </Circle>
+          );
+        })}
 
         {routes.map((route) => (
           <Polyline

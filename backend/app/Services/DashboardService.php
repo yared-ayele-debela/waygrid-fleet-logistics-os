@@ -7,6 +7,7 @@ use App\Models\Alert;
 use App\Models\FreightUnit;
 use App\Models\FuelLog;
 use App\Models\Shipment;
+use App\Models\User;
 use App\Models\Vehicle;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Carbon;
@@ -199,6 +200,24 @@ class DashboardService
             ->latest('created_at')
             ->limit(min(50, max(1, $limit)))
             ->get();
+    }
+
+    public function resolveAlert(Alert $alert, User $actor): Alert
+    {
+        if ($alert->resolved_at === null) {
+            $alert->update(['resolved_at' => now()]);
+
+            activity('alerts')
+                ->causedBy($actor)
+                ->performedOn($alert)
+                ->withProperties([
+                    'type' => $alert->type,
+                    'severity' => $alert->severity?->value ?? $alert->severity,
+                ])
+                ->log("Resolved alert: {$alert->message}");
+        }
+
+        return $alert->fresh()->load(['vehicle', 'shipment']);
     }
 
     private function trendPercent(float $current, float $previous): float

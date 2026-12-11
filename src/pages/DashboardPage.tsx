@@ -1,10 +1,11 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { useDashboardSummary } from '@/features/dashboard/hooks';
+import { useDashboardSummary, useResolveAlert } from '@/features/dashboard/hooks';
 import {
   AlertTriangle,
   ArrowUpRight,
   BellRing,
+  Check,
   CheckCircle2,
   DollarSign,
   Fuel,
@@ -38,6 +39,7 @@ import {
   StatusBadge,
 } from '@/components/shared';
 import type { ActivityEvent, DateRange } from '@/types';
+import { useUIStore } from '@/stores/useUIStore';
 import { formatCurrency, formatPercent, formatWeight } from '@/lib/format';
 import { cn } from '@/lib/cn';
 
@@ -53,6 +55,7 @@ const ACTIVITY_ICONS: Record<ActivityEvent['type'], typeof Truck> = {
 
 export function DashboardPage() {
   const navigate = useNavigate();
+  const addToast = useUIStore((s) => s.addToast);
   const [region, setRegion] = useState<RegionFilter>('ALL');
   const [dateRange, setDateRange] = useState<DateRange>({
     from: '2026-11-10',
@@ -65,6 +68,7 @@ export function DashboardPage() {
     dateRange.from,
     dateRange.to,
   );
+  const resolveAlertMutation = useResolveAlert();
 
   if (isLoading) {
     return (
@@ -394,7 +398,7 @@ export function DashboardPage() {
               <h2 className="text-base font-semibold text-ink">Top Alerts</h2>
             </div>
             <StatusBadge
-              label={`${data.kpis.openAlerts} Unread`}
+              label={`${data.kpis.openAlerts} Open`}
               variant={data.kpis.openAlerts > 0 ? 'danger' : 'success'}
             />
           </div>
@@ -407,7 +411,10 @@ export function DashboardPage() {
           ) : (
             <ul className="space-y-2.5">
               {data.topAlerts.slice(0, 5).map((alert) => (
-                <li key={alert.id}>
+                <li
+                  key={alert.id}
+                  className="flex items-start gap-2 rounded-xl border border-border bg-subtle/40 p-3 transition-all hover:border-brand-300 hover:bg-subtle"
+                >
                   <button
                     type="button"
                     onClick={() => {
@@ -417,15 +424,40 @@ export function DashboardPage() {
                         navigate(`/fleet/${alert.entityId}`);
                       } else if (alert.entityId.startsWith('shp-')) {
                         navigate(`/transportations/${alert.entityId}`);
+                      } else if (alert.category === 'maintenance') {
+                        navigate('/maintenance');
+                      } else if (alert.category === 'fuel') {
+                        navigate('/fuel');
                       }
                     }}
-                    className="w-full rounded-xl border border-border bg-subtle/40 p-3 text-left transition-all hover:border-brand-300 hover:bg-subtle"
+                    className="min-w-0 flex-1 text-left"
                   >
                     <div className="flex items-center justify-between gap-2">
                       <p className="truncate text-xs font-semibold text-ink">{alert.title}</p>
                       <StatusBadge status={alert.severity} />
                     </div>
                     <p className="mt-1 text-xs text-muted line-clamp-2">{alert.description}</p>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={resolveAlertMutation.isPending}
+                    onClick={() =>
+                      resolveAlertMutation.mutate(alert.id, {
+                        onSuccess: () =>
+                          addToast({
+                            title: 'Alert resolved',
+                            description: `${alert.title} dismissed across all sessions.`,
+                            variant: 'success',
+                          }),
+                      })
+                    }
+                    title="Resolve & dismiss alert"
+                    aria-label={`Resolve ${alert.title}`}
+                    className="mt-0.5 shrink-0 inline-flex items-center gap-1 rounded-lg border border-border bg-card px-2 py-1 text-[11px] font-semibold text-muted transition-colors hover:border-lime-500 hover:bg-lime-50 hover:text-lime-700 dark:hover:bg-lime-950/50 dark:hover:text-lime-300 disabled:opacity-50"
+                  >
+                    <Check className="h-3 w-3" />
+                    Resolve
                   </button>
                 </li>
               ))}

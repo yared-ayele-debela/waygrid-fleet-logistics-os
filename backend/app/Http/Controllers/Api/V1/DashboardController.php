@@ -6,6 +6,7 @@ use App\Enums\PermissionName;
 use App\Http\Controllers\Controller;
 use App\Http\Resources\ActivityResource;
 use App\Http\Resources\AlertResource;
+use App\Models\Alert;
 use App\Services\DashboardService;
 use App\Traits\ApiResponder;
 use Illuminate\Http\JsonResponse;
@@ -63,6 +64,15 @@ class DashboardController extends Controller
         $items = $this->dashboardService->getOpenAlerts($request->integer('limit', 15));
 
         return $this->successResponse(AlertResource::collection($items));
+    }
+
+    public function resolveAlert(Request $request, Alert $alert): JsonResponse
+    {
+        abort_unless($request->user()->can(PermissionName::DashboardView->value), 403);
+
+        $resolved = $this->dashboardService->resolveAlert($alert, $request->user());
+
+        return $this->successResponse(new AlertResource($resolved));
     }
 
     private function normalizeRegion(?string $region): ?string

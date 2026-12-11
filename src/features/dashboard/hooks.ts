@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { dashboardApi } from '@/api/dashboard';
 import { POLLING_INTERVAL_MS, REVERB_ENABLED } from '@/lib/realtime';
 
@@ -31,5 +31,15 @@ export function useHeaderAlerts(enabled: boolean, limit = 10) {
     staleTime: 15_000,
     refetchInterval: REVERB_ENABLED ? false : 30_000,
     refetchIntervalInBackground: false,
+  });
+}
+
+export function useResolveAlert() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (alertId: string) => dashboardApi.resolveAlert(alertId),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: dashboardKeys.all });
+    },
   });
 }

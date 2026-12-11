@@ -5,30 +5,40 @@ import { z } from 'zod';
 import {
   Bell,
   Building2,
+  Edit3,
   MapPin,
   Plug,
   Plus,
   Save,
+  Trash2,
   Users,
 } from 'lucide-react';
 import { applyLaravelValidationErrors } from '@/api/errors';
 import {
   useAddDepot,
+  useDeleteDepot,
+  useDeleteNotificationRule,
+  useDeleteUser,
   useInviteUser,
   useSettings,
   useToggleIntegration,
   useUpdateCompanySettings,
+  useUpdateDepot,
   useUpdateNotificationRule,
+  useUpdateUser,
   useUpdateUserRole,
 } from '@/features/settings/hooks';
 import {
+  ConfirmDialog,
+  EmptyState,
   ErrorState,
   Modal,
   SkeletonCard,
   StatusBadge,
 } from '@/components/shared';
-import type { CompanySettings, UserRole } from '@/types';
+import type { CompanySettings, Depot, NotificationRule, User, UserRole } from '@/types';
 import { ROLE_LABELS } from '@/config/permissions';
+import { useAuthStore } from '@/stores/useAuthStore';
 import { useUIStore } from '@/stores/useUIStore';
 import { cn } from '@/lib/cn';
 
@@ -47,64 +57,92 @@ const companySchema = z.object({
 
 const depotSchema = z.object({
   name: z.string().min(3, 'Depot name required'),
-  code: z.string().min(3, 'Code required').max(10),
+  code: z.string().min(2, 'Code required').max(20, 'Maximum 20 characters'),
   city: z.string().min(2, 'City required'),
   country: z.string().min(2, 'Country required'),
   region: z.enum(['EU', 'US']),
-  lat: z.coerce.number().min(-90).max(90),
-  lng: z.coerce.number().min(-180).max(180),
-  capacityTrucks: z.coerce.number().int().min(2).max(200),
+  lat: z.coerce.number().min(-90, 'Min -90').max(90, 'Max 90'),
+  lng: z.coerce.number().min(-180, 'Min -180').max(180, 'Max 180'),
+  capacityTrucks: z.coerce.number().int().min(1, 'Min 1 truck').max(500, 'Max 500 trucks'),
   managerName: z.string().min(2, 'Manager name required'),
 });
 
-const inviteSchema = z.object({
+const userFormSchema = z.object({
   name: z.string().min(2, 'Full name required'),
   email: z.string().email('Valid email required'),
   role: z.enum(['admin', 'fleet_manager', 'dispatcher', 'driver']),
-  depotId: z.string().min(1),
+  depotId: z.string(),
+  password: z
+    .string()
+    .refine((val) => val.trim() === '' || val.length >= 8, {
+      message: 'Password must be at least 8 characters',
+    }),
 });
 
+type DepotFormValues = z.infer<typeof depotSchema>;
+type UserFormValues = z.infer<typeof userFormSchema>;
+
+const DEFAULT_DEPOT_VALUES: DepotFormValues = {
+  name: 'Antwerp Port Cross-Dock',
+  code: 'ANR-04',
+  city: 'Antwerp',
+  country: 'Belgium',
+  region: 'EU',
+  lat: 51.2194,
+  lng: 4.4025,
+  capacityTrucks: 18,
+  managerName: 'Koen Peeters',
+};
+
 export function SettingsPage() {
+  const currentUser = useAuthStore((s) => s.user);
   const addToast = useUIStore((s) => s.addToast);
 
   const [tab, setTab] = useState<SettingsTab>('company');
+
+  // Depot modal & delete state
   const [depotModalOpen, setDepotModalOpen] = useState(false);
-  const [inviteModalOpen, setInviteModalOpen] = useState(false);
+  const [editingDepot, setEditingDepot] = useState<Depot | null>(null);
+  const [deletingDepot, setDeletingDepot] = useState<Depot | null>(null);
+
+  // User modal & delete state
+  const [userModalOpen, setUserModalOpen] = useState(false);
+  const [editingUser, setEditingUser] = useState<User | null>(null);
+  const [deletingUser, setDeletingUser] = useState<User | null>(null);
+
+  // Notification rule delete state
+  const [deletingRule, setDeletingRule] = useState<NotificationRule | null>(null);
 
   const settingsQuery = useSettings();
   const companyMutation = useUpdateCompanySettings();
-  const depotMutation = useAddDepot();
+  const addDepotMutation = useAddDepot();
+  const updateDepotMutation = useUpdateDepot();
+  const deleteDepotMutation = useDeleteDepot();
   const roleMutation = useUpdateUserRole();
   const inviteMutation = useInviteUser();
+  const updateUserMutation = useUpdateUser();
+  const deleteUserMutation = useDeleteUser();
   const ruleMutation = useUpdateNotificationRule();
+  const deleteRuleMutation = useDeleteNotificationRule();
   const integrationMutation = useToggleIntegration();
 
   const companyForm = useForm<CompanySettings>({
     resolver: zodResolver(companySchema),
   });
 
-  const depotForm = useForm<z.infer<typeof depotSchema>>({
+  const depotForm = useForm<DepotFormValues>({
     resolver: zodResolver(depotSchema),
-    defaultValues: {
-      name: 'Antwerp Port Cross-Dock',
-      code: 'ANR-04',
-      city: 'Antwerp',
-      country: 'Belgium',
-      region: 'EU',
-      lat: 51.2194,
-      lng: 4.4025,
-      capacityTrucks: 18,
-      managerName: 'Koen Peeters',
-    },
+    defaultValues: DEFAULT_DEPOT_VALUES,
   });
 
-  const inviteForm = useForm<z.infer<typeof inviteSchema>>({
-    resolver: zodResolver(inviteSchema),
+  const userForm = useForm<UserFormValues>({
+    resolver: zodResolver(userFormSchema),
     defaultValues: {
       name: '',
       email: '',
       role: 'dispatcher',
       depotId: '',
+      password: '',
     },
   });
 
@@ -112,10 +150,10 @@ export function SettingsPage() {
     if (settingsQuery.data?.company) {
       companyForm.reset(settingsQuery.data.company);
     }
-    if (settingsQuery.data?.depots?.[0]?.id && !inviteForm.getValues('depotId')) {
-      inviteForm.setValue('depotId', settingsQuery.data.depots[0].id);
+    if (settingsQuery.data?.depots?.[0]?.id && !userForm.getValues('depotId')) {
+      userForm.setValue('depotId', settingsQuery.data.depots[0].id);
     }
-  }, [settingsQuery.data?.company, settingsQuery.data?.depots, companyForm, inviteForm]);
+  }, [settingsQuery.data?.company, settingsQuery.data?.depots, companyForm, userForm]);
 
   useEffect(() => {
     if (companyMutation.error) {
@@ -123,17 +161,249 @@ export function SettingsPage() {
     }
   }, [companyMutation.error, companyForm.setError]);
 
+  const activeDepotError = editingDepot ? updateDepotMutation.error : addDepotMutation.error;
   useEffect(() => {
-    if (depotMutation.error) {
-      applyLaravelValidationErrors(depotMutation.error, depotForm.setError);
+    if (activeDepotError) {
+      applyLaravelValidationErrors(activeDepotError, depotForm.setError, {
+        capacity_trucks: 'capacityTrucks',
+      });
     }
-  }, [depotMutation.error, depotForm.setError]);
+  }, [activeDepotError, depotForm.setError]);
 
+  const activeUserError = editingUser ? updateUserMutation.error : inviteMutation.error;
   useEffect(() => {
-    if (inviteMutation.error) {
-      applyLaravelValidationErrors(inviteMutation.error, inviteForm.setError);
+    if (activeUserError) {
+      applyLaravelValidationErrors(activeUserError, userForm.setError);
     }
-  }, [inviteMutation.error, inviteForm.setError]);
+  }, [activeUserError, userForm.setError]);
+
+  const openCreateDepotModal = () => {
+    setEditingDepot(null);
+    addDepotMutation.reset();
+    updateDepotMutation.reset();
+    depotForm.reset(DEFAULT_DEPOT_VALUES);
+    setDepotModalOpen(true);
+  };
+
+  const openEditDepotModal = (depot: Depot) => {
+    setEditingDepot(depot);
+    addDepotMutation.reset();
+    updateDepotMutation.reset();
+    depotForm.reset({
+      name: depot.name,
+      code: depot.code,
+      city: depot.city,
+      country: depot.country,
+      region: depot.region,
+      lat: depot.lat,
+      lng: depot.lng,
+      capacityTrucks: depot.capacityTrucks,
+      managerName: depot.managerName || 'Hub Operations',
+    });
+    setDepotModalOpen(true);
+  };
+
+  const handleSaveDepot = (values: DepotFormValues) => {
+    if (editingDepot) {
+      updateDepotMutation.mutate(
+        { depotId: editingDepot.id, input: values },
+        {
+          onSuccess: (updated) => {
+            setDepotModalOpen(false);
+            setEditingDepot(null);
+            addToast({
+              title: `Depot ${updated.code} updated`,
+              description: `${updated.name} changes saved.`,
+              variant: 'success',
+            });
+          },
+          onError: (err) => {
+            addToast({
+              title: 'Failed to update depot',
+              description: err instanceof Error ? err.message : 'Check fields and retry.',
+              variant: 'error',
+            });
+          },
+        },
+      );
+      return;
+    }
+
+    addDepotMutation.mutate(values, {
+      onSuccess: (created) => {
+        setDepotModalOpen(false);
+        depotForm.reset(DEFAULT_DEPOT_VALUES);
+        addToast({
+          title: `Depot ${created.code} added`,
+          description: `${created.name} is now available for fleet assignment.`,
+          variant: 'success',
+        });
+      },
+      onError: (err) => {
+        addToast({
+          title: 'Failed to add depot',
+          description: err instanceof Error ? err.message : 'Check fields and retry.',
+          variant: 'error',
+        });
+      },
+    });
+  };
+
+  const handleDeleteDepot = () => {
+    if (!deletingDepot) return;
+    const label = `${deletingDepot.code} (${deletingDepot.name})`;
+    deleteDepotMutation.mutate(deletingDepot.id, {
+      onSuccess: () => {
+        setDeletingDepot(null);
+        addToast({
+          title: 'Depot deleted',
+          description: `${label} removed from regional hubs.`,
+          variant: 'info',
+        });
+      },
+      onError: (err) => {
+        addToast({
+          title: 'Unable to delete depot',
+          description: err instanceof Error ? err.message : 'Please retry.',
+          variant: 'error',
+        });
+      },
+    });
+  };
+
+  const openInviteUserModal = () => {
+    setEditingUser(null);
+    inviteMutation.reset();
+    updateUserMutation.reset();
+    userForm.reset({
+      name: '',
+      email: '',
+      role: 'dispatcher',
+      depotId: settingsQuery.data?.depots?.[0]?.id ?? '',
+      password: '',
+    });
+    setUserModalOpen(true);
+  };
+
+  const openEditUserModal = (usr: User) => {
+    setEditingUser(usr);
+    inviteMutation.reset();
+    updateUserMutation.reset();
+    userForm.reset({
+      name: usr.name,
+      email: usr.email,
+      role: usr.role,
+      depotId: usr.depotId || settingsQuery.data?.depots?.[0]?.id || '',
+      password: '',
+    });
+    setUserModalOpen(true);
+  };
+
+  const handleSaveUser = (values: UserFormValues) => {
+    if (editingUser) {
+      updateUserMutation.mutate(
+        {
+          userId: editingUser.id,
+          input: {
+            name: values.name,
+            email: values.email,
+            role: values.role,
+            depotId: values.depotId,
+            password: values.password.trim() || undefined,
+          },
+        },
+        {
+          onSuccess: (updated) => {
+            setUserModalOpen(false);
+            setEditingUser(null);
+            addToast({
+              title: `Updated ${updated.name}`,
+              description: `${updated.email} (${ROLE_LABELS[updated.role]}) saved.`,
+              variant: 'success',
+            });
+          },
+          onError: (err) => {
+            addToast({
+              title: 'Failed to update user',
+              description: err instanceof Error ? err.message : 'Check fields and retry.',
+              variant: 'error',
+            });
+          },
+        },
+      );
+      return;
+    }
+
+    inviteMutation.mutate(
+      {
+        name: values.name,
+        email: values.email,
+        role: values.role,
+        depotId: values.depotId,
+      },
+      {
+        onSuccess: (invited) => {
+          setUserModalOpen(false);
+          userForm.reset();
+          addToast({
+            title: `Invitation sent to ${invited.email}`,
+            variant: 'success',
+          });
+        },
+        onError: (err) => {
+          addToast({
+            title: 'Failed to invite user',
+            description: err instanceof Error ? err.message : 'Check fields and retry.',
+            variant: 'error',
+          });
+        },
+      },
+    );
+  };
+
+  const handleDeleteUser = () => {
+    if (!deletingUser) return;
+    const label = `${deletingUser.name} (${deletingUser.email})`;
+    deleteUserMutation.mutate(deletingUser.id, {
+      onSuccess: () => {
+        setDeletingUser(null);
+        addToast({
+          title: 'User removed',
+          description: `${label} revoked from Waygrid workspace.`,
+          variant: 'info',
+        });
+      },
+      onError: (err) => {
+        addToast({
+          title: 'Unable to delete user',
+          description: err instanceof Error ? err.message : 'Please retry.',
+          variant: 'error',
+        });
+      },
+    });
+  };
+
+  const handleDeleteRule = () => {
+    if (!deletingRule) return;
+    const ruleName = deletingRule.name;
+    deleteRuleMutation.mutate(deletingRule, {
+      onSuccess: () => {
+        setDeletingRule(null);
+        addToast({
+          title: 'Notification rule deleted',
+          description: `${ruleName} removed.`,
+          variant: 'info',
+        });
+      },
+      onError: (err) => {
+        addToast({
+          title: 'Unable to delete rule',
+          description: err instanceof Error ? err.message : 'Please retry.',
+          variant: 'error',
+        });
+      },
+    });
+  };
 
   if (settingsQuery.isLoading) {
     return (
@@ -226,6 +496,7 @@ export function SettingsPage() {
             <div>
               <label className="block text-xs font-semibold text-ink">Primary Timezone</label>
               <select {...companyForm.register('timezone')} className="haulora-input mt-1">
+                <option value="UTC">UTC</option>
                 <option value="Europe/Amsterdam">Europe/Amsterdam (CET)</option>
                 <option value="Europe/Berlin">Europe/Berlin (CET)</option>
                 <option value="America/Chicago">America/Chicago (CST)</option>
@@ -281,37 +552,83 @@ export function SettingsPage() {
           <div className="flex justify-end">
             <button
               type="button"
-              onClick={() => setDepotModalOpen(true)}
+              onClick={openCreateDepotModal}
               className="haulora-btn-primary"
             >
               <Plus className="h-4 w-4" />
               Add Depot
             </button>
           </div>
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
-            {depots.map((depot) => (
-              <div key={depot.id} className="haulora-card p-5 space-y-3">
-                <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <span className="font-mono text-xs font-bold text-brand-700 dark:text-brand-300">
-                      {depot.code}
-                    </span>
-                    <h3 className="text-sm font-bold text-ink">{depot.name}</h3>
-                    <p className="text-xs text-muted">
-                      {depot.city}, {depot.country}
-                    </p>
+
+          {depots.length === 0 ? (
+            <div className="haulora-card p-6">
+              <EmptyState
+                title="No depots configured"
+                description="Add a regional depot to organize fleet vehicles, drivers, and dispatch hubs."
+                action={
+                  <button
+                    type="button"
+                    onClick={openCreateDepotModal}
+                    className="haulora-btn-primary"
+                  >
+                    <Plus className="h-4 w-4" />
+                    Add Depot
+                  </button>
+                }
+              />
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+              {depots.map((depot) => (
+                <div key={depot.id} className="haulora-card p-5 space-y-3">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <span className="font-mono text-xs font-bold text-brand-700 dark:text-brand-300">
+                        {depot.code}
+                      </span>
+                      <h3 className="truncate text-sm font-bold text-ink">{depot.name}</h3>
+                      <p className="text-xs text-muted">
+                        {depot.city}, {depot.country}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <StatusBadge
+                        label={depot.region}
+                        variant={depot.region === 'EU' ? 'brand' : 'success'}
+                        dot={false}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => openEditDepotModal(depot)}
+                        aria-label={`Edit depot ${depot.name}`}
+                        title={`Edit ${depot.name}`}
+                        className="rounded-lg p-1.5 text-muted transition-colors hover:bg-brand-50 hover:text-brand-700 dark:hover:bg-brand-950/60"
+                      >
+                        <Edit3 className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDeletingDepot(depot)}
+                        aria-label={`Delete depot ${depot.name}`}
+                        title={`Delete ${depot.name}`}
+                        className="rounded-lg p-1.5 text-muted transition-colors hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/60"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
                   </div>
-                  <StatusBadge label={depot.region} variant={depot.region === 'EU' ? 'brand' : 'success'} dot={false} />
+                  <div className="flex items-center justify-between border-t border-border pt-3 text-xs">
+                    <span className="text-muted">
+                      Manager: <strong className="text-ink">{depot.managerName}</strong>
+                    </span>
+                    <span className="font-semibold text-ink">
+                      {depot.activeTrucks} / {depot.capacityTrucks} bays
+                    </span>
+                  </div>
                 </div>
-                <div className="flex items-center justify-between border-t border-border pt-3 text-xs">
-                  <span className="text-muted">Manager: <strong className="text-ink">{depot.managerName}</strong></span>
-                  <span className="font-semibold text-ink">
-                    {depot.activeTrucks} / {depot.capacityTrucks} bays
-                  </span>
-                </div>
-              </div>
-            ))}
-          </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
 
@@ -321,7 +638,7 @@ export function SettingsPage() {
           <div className="flex justify-end">
             <button
               type="button"
-              onClick={() => setInviteModalOpen(true)}
+              onClick={openInviteUserModal}
               className="haulora-btn-primary"
             >
               <Plus className="h-4 w-4" />
@@ -338,54 +655,95 @@ export function SettingsPage() {
                     <th className="px-4 py-3">Email</th>
                     <th className="px-4 py-3">Status</th>
                     <th className="px-4 py-3">Role (RBAC)</th>
+                    <th className="px-4 py-3 text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border">
-                  {users.map((usr) => (
-                    <tr key={usr.id}>
-                      <td className="px-4 py-3">
-                        <div className="flex items-center gap-2.5">
-                          <span className="flex h-8 w-8 items-center justify-center rounded-full bg-brand-600 text-xs font-bold text-white">
-                            {usr.avatarInitials}
-                          </span>
-                          <span className="font-semibold text-ink">{usr.name}</span>
-                        </div>
-                      </td>
-                      <td className="px-4 py-3 text-xs text-muted">{usr.email}</td>
-                      <td className="px-4 py-3">
-                        <StatusBadge status={usr.status} />
-                      </td>
-                      <td className="px-4 py-3">
-                        <select
-                          aria-label={`Change role for ${usr.name}`}
-                          value={usr.role}
-                          onChange={(e) =>
-                            roleMutation.mutate(
-                              {
-                                userId: usr.id,
-                                role: e.target.value as UserRole,
-                              },
-                              {
-                                onSuccess: (updated) =>
-                                  addToast({
-                                    title: `Updated role for ${updated.name}`,
-                                    description: `Assigned ${ROLE_LABELS[updated.role]} permissions.`,
-                                    variant: 'info',
-                                  }),
-                              },
-                            )
-                          }
-                          className="haulora-input w-auto rounded-full py-1 text-xs font-semibold"
-                        >
-                          {(Object.keys(ROLE_LABELS) as UserRole[]).map((role) => (
-                            <option key={role} value={role}>
-                              {ROLE_LABELS[role]}
-                            </option>
-                          ))}
-                        </select>
-                      </td>
-                    </tr>
-                  ))}
+                  {users.map((usr) => {
+                    const isSelf =
+                      currentUser !== null &&
+                      (currentUser.email.toLowerCase() === usr.email.toLowerCase() ||
+                        currentUser.id === usr.id);
+                    return (
+                      <tr key={usr.id}>
+                        <td className="px-4 py-3">
+                          <div className="flex items-center gap-2.5">
+                            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-brand-600 text-xs font-bold text-white">
+                              {usr.avatarInitials}
+                            </span>
+                            <div className="flex items-center gap-1.5">
+                              <span className="font-semibold text-ink">{usr.name}</span>
+                              {isSelf && (
+                                <span className="rounded-full bg-subtle px-2 py-0.5 text-[10px] font-semibold text-muted border border-border">
+                                  You
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        </td>
+                        <td className="px-4 py-3 text-xs text-muted">{usr.email}</td>
+                        <td className="px-4 py-3">
+                          <StatusBadge status={usr.status} />
+                        </td>
+                        <td className="px-4 py-3">
+                          <select
+                            aria-label={`Change role for ${usr.name}`}
+                            value={usr.role}
+                            onChange={(e) =>
+                              roleMutation.mutate(
+                                {
+                                  userId: usr.id,
+                                  role: e.target.value as UserRole,
+                                },
+                                {
+                                  onSuccess: (updated) =>
+                                    addToast({
+                                      title: `Updated role for ${updated.name}`,
+                                      description: `Assigned ${ROLE_LABELS[updated.role]} permissions.`,
+                                      variant: 'info',
+                                    }),
+                                },
+                              )
+                            }
+                            className="haulora-input w-auto rounded-full py-1 text-xs font-semibold"
+                          >
+                            {(Object.keys(ROLE_LABELS) as UserRole[]).map((role) => (
+                              <option key={role} value={role}>
+                                {ROLE_LABELS[role]}
+                              </option>
+                            ))}
+                          </select>
+                        </td>
+                        <td className="px-4 py-3 text-right">
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => openEditUserModal(usr)}
+                              aria-label={`Edit user ${usr.name}`}
+                              title={`Edit ${usr.name}`}
+                              className="rounded-lg p-1.5 text-muted transition-colors hover:bg-brand-50 hover:text-brand-700 dark:hover:bg-brand-950/60"
+                            >
+                              <Edit3 className="h-4 w-4" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isSelf}
+                              onClick={() => setDeletingUser(usr)}
+                              aria-label={`Delete user ${usr.name}`}
+                              title={
+                                isSelf
+                                  ? 'You cannot delete your own account'
+                                  : `Delete ${usr.name}`
+                              }
+                              className="rounded-lg p-1.5 text-muted transition-colors hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/60 disabled:opacity-40 disabled:cursor-not-allowed"
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -396,65 +754,86 @@ export function SettingsPage() {
       {/* 4. NOTIFICATION RULES */}
       {tab === 'notifications' && (
         <div className="haulora-card divide-y divide-border">
-          {notificationRules.map((rule) => (
-            <div
-              key={rule.id}
-              className="flex flex-wrap items-center justify-between gap-4 p-5"
-            >
-              <div>
-                <p className="text-sm font-semibold text-ink">{rule.name}</p>
-                <p className="font-mono text-xs text-muted">{rule.event}</p>
-              </div>
-              <div className="flex flex-wrap items-center gap-4 text-xs">
-                {(['email', 'sms', 'inApp'] as const).map((channel) => (
-                  <label key={channel} className="inline-flex items-center gap-1.5 font-medium text-ink">
-                    <input
-                      type="checkbox"
-                      checked={rule.channels[channel]}
-                      onChange={(e) =>
-                        ruleMutation.mutate({
-                          ruleId: rule.id,
-                          patch: {
-                            event: rule.event,
-                            name: rule.name,
-                            enabled: rule.enabled,
-                            channels: {
-                              ...rule.channels,
-                              [channel]: e.target.checked,
-                            },
-                          },
-                        })
-                      }
-                      className="rounded border-border text-brand-600 focus:ring-brand-500"
-                    />
-                    {channel === 'inApp' ? 'In-App' : channel.toUpperCase()}
-                  </label>
-                ))}
-                <button
-                  type="button"
-                  onClick={() =>
-                    ruleMutation.mutate({
-                      ruleId: rule.id,
-                      patch: {
-                        event: rule.event,
-                        name: rule.name,
-                        channels: rule.channels,
-                        enabled: !rule.enabled,
-                      },
-                    })
-                  }
-                  className={cn(
-                    'rounded-full px-3 py-1 text-xs font-bold transition-colors',
-                    rule.enabled
-                      ? 'bg-lime-400 text-slate-950'
-                      : 'bg-subtle text-muted border border-border',
-                  )}
-                >
-                  {rule.enabled ? 'Enabled' : 'Paused'}
-                </button>
-              </div>
+          {notificationRules.length === 0 ? (
+            <div className="p-6">
+              <EmptyState
+                title="No notification rules configured"
+                description="Alert delivery rules for fleet events will appear here."
+              />
             </div>
-          ))}
+          ) : (
+            notificationRules.map((rule) => (
+              <div
+                key={rule.id}
+                className="flex flex-wrap items-center justify-between gap-4 p-5"
+              >
+                <div>
+                  <p className="text-sm font-semibold text-ink">{rule.name}</p>
+                  <p className="font-mono text-xs text-muted">{rule.event}</p>
+                </div>
+                <div className="flex flex-wrap items-center gap-3 sm:gap-4 text-xs">
+                  {(['email', 'sms', 'inApp'] as const).map((channel) => (
+                    <label
+                      key={channel}
+                      className="inline-flex items-center gap-1.5 font-medium text-ink"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={rule.channels[channel]}
+                        onChange={(e) =>
+                          ruleMutation.mutate({
+                            ruleId: rule.id,
+                            patch: {
+                              event: rule.event,
+                              name: rule.name,
+                              enabled: rule.enabled,
+                              channels: {
+                                ...rule.channels,
+                                [channel]: e.target.checked,
+                              },
+                            },
+                          })
+                        }
+                        className="rounded border-border text-brand-600 focus:ring-brand-500"
+                      />
+                      {channel === 'inApp' ? 'In-App' : channel.toUpperCase()}
+                    </label>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      ruleMutation.mutate({
+                        ruleId: rule.id,
+                        patch: {
+                          event: rule.event,
+                          name: rule.name,
+                          channels: rule.channels,
+                          enabled: !rule.enabled,
+                        },
+                      })
+                    }
+                    className={cn(
+                      'rounded-full px-3 py-1 text-xs font-bold transition-colors',
+                      rule.enabled
+                        ? 'bg-lime-400 text-slate-950'
+                        : 'bg-subtle text-muted border border-border',
+                    )}
+                  >
+                    {rule.enabled ? 'Enabled' : 'Paused'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDeletingRule(rule)}
+                    aria-label={`Delete notification rule ${rule.name}`}
+                    title={`Delete ${rule.name}`}
+                    className="rounded-lg p-1.5 text-muted transition-colors hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/60"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </button>
+                </div>
+              </div>
+            ))
+          )}
         </div>
       )}
 
@@ -508,51 +887,59 @@ export function SettingsPage() {
         </div>
       )}
 
-      {/* Add Depot Modal */}
+      {/* Add / Edit Depot Modal */}
       <Modal
         open={depotModalOpen}
-        onClose={() => setDepotModalOpen(false)}
-        title="Add Regional Depot"
+        onClose={() => {
+          setDepotModalOpen(false);
+          setEditingDepot(null);
+        }}
+        title={editingDepot ? `Edit Depot ${editingDepot.code}` : 'Add Regional Depot'}
         footer={
           <>
-            <button type="button" onClick={() => setDepotModalOpen(false)} className="haulora-btn-secondary">
+            <button
+              type="button"
+              onClick={() => {
+                setDepotModalOpen(false);
+                setEditingDepot(null);
+              }}
+              className="haulora-btn-secondary"
+            >
               Cancel
             </button>
             <button
               type="submit"
-              form="add-depot-form"
-              disabled={depotMutation.isPending}
+              form="depot-form"
+              disabled={addDepotMutation.isPending || updateDepotMutation.isPending}
               className="haulora-btn-primary"
             >
-              Save Depot
+              {addDepotMutation.isPending || updateDepotMutation.isPending
+                ? 'Saving...'
+                : editingDepot
+                  ? 'Save Changes'
+                  : 'Save Depot'}
             </button>
           </>
         }
       >
         <form
-          id="add-depot-form"
-          onSubmit={depotForm.handleSubmit((v) =>
-            depotMutation.mutate(v, {
-              onSuccess: (created) => {
-                setDepotModalOpen(false);
-                depotForm.reset();
-                addToast({
-                  title: `Depot ${created.code} added`,
-                  description: `${created.name} is now available for fleet assignment.`,
-                  variant: 'success',
-                });
-              },
-            }),
-          )}
+          id="depot-form"
+          onSubmit={depotForm.handleSubmit(handleSaveDepot)}
           className="grid grid-cols-1 gap-3 sm:grid-cols-2"
         >
           <div className="sm:col-span-2">
             <label className="block text-xs font-semibold text-ink">Depot Name *</label>
             <input {...depotForm.register('name')} className="haulora-input mt-1" />
+            {depotForm.formState.errors.name && (
+              <p className="mt-1 text-xs text-rose-600">{depotForm.formState.errors.name.message}</p>
+            )}
           </div>
           <div>
             <label className="block text-xs font-semibold text-ink">Code *</label>
             <input {...depotForm.register('code')} className="haulora-input mt-1 uppercase" />
+            {depotForm.formState.errors.code && (
+              <p className="mt-1 text-xs text-rose-600">{depotForm.formState.errors.code.message}</p>
+            )}
           </div>
           <div>
             <label className="block text-xs font-semibold text-ink">Region</label>
@@ -564,71 +951,126 @@ export function SettingsPage() {
           <div>
             <label className="block text-xs font-semibold text-ink">City *</label>
             <input {...depotForm.register('city')} className="haulora-input mt-1" />
+            {depotForm.formState.errors.city && (
+              <p className="mt-1 text-xs text-rose-600">{depotForm.formState.errors.city.message}</p>
+            )}
           </div>
           <div>
             <label className="block text-xs font-semibold text-ink">Country *</label>
             <input {...depotForm.register('country')} className="haulora-input mt-1" />
+            {depotForm.formState.errors.country && (
+              <p className="mt-1 text-xs text-rose-600">
+                {depotForm.formState.errors.country.message}
+              </p>
+            )}
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-ink">Latitude</label>
+            <input
+              type="number"
+              step="0.0001"
+              {...depotForm.register('lat')}
+              className="haulora-input mt-1"
+            />
+            {depotForm.formState.errors.lat && (
+              <p className="mt-1 text-xs text-rose-600">{depotForm.formState.errors.lat.message}</p>
+            )}
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-ink">Longitude</label>
+            <input
+              type="number"
+              step="0.0001"
+              {...depotForm.register('lng')}
+              className="haulora-input mt-1"
+            />
+            {depotForm.formState.errors.lng && (
+              <p className="mt-1 text-xs text-rose-600">{depotForm.formState.errors.lng.message}</p>
+            )}
           </div>
           <div>
             <label className="block text-xs font-semibold text-ink">Truck Capacity</label>
-            <input type="number" {...depotForm.register('capacityTrucks')} className="haulora-input mt-1" />
+            <input
+              type="number"
+              {...depotForm.register('capacityTrucks')}
+              className="haulora-input mt-1"
+            />
+            {depotForm.formState.errors.capacityTrucks && (
+              <p className="mt-1 text-xs text-rose-600">
+                {depotForm.formState.errors.capacityTrucks.message}
+              </p>
+            )}
           </div>
           <div>
             <label className="block text-xs font-semibold text-ink">Hub Manager *</label>
             <input {...depotForm.register('managerName')} className="haulora-input mt-1" />
+            {depotForm.formState.errors.managerName && (
+              <p className="mt-1 text-xs text-rose-600">
+                {depotForm.formState.errors.managerName.message}
+              </p>
+            )}
           </div>
         </form>
       </Modal>
 
-      {/* Invite User Modal */}
+      {/* Invite / Edit User Modal */}
       <Modal
-        open={inviteModalOpen}
-        onClose={() => setInviteModalOpen(false)}
-        title="Invite Team Member"
+        open={userModalOpen}
+        onClose={() => {
+          setUserModalOpen(false);
+          setEditingUser(null);
+        }}
+        title={editingUser ? `Edit ${editingUser.name}` : 'Invite Team Member'}
         size="sm"
         footer={
           <>
-            <button type="button" onClick={() => setInviteModalOpen(false)} className="haulora-btn-secondary">
+            <button
+              type="button"
+              onClick={() => {
+                setUserModalOpen(false);
+                setEditingUser(null);
+              }}
+              className="haulora-btn-secondary"
+            >
               Cancel
             </button>
             <button
               type="submit"
-              form="invite-user-form"
-              disabled={inviteMutation.isPending}
+              form="user-form"
+              disabled={inviteMutation.isPending || updateUserMutation.isPending}
               className="haulora-btn-primary"
             >
-              Send Invite
+              {inviteMutation.isPending || updateUserMutation.isPending
+                ? 'Saving...'
+                : editingUser
+                  ? 'Save User'
+                  : 'Send Invite'}
             </button>
           </>
         }
       >
         <form
-          id="invite-user-form"
-          onSubmit={inviteForm.handleSubmit((v) =>
-            inviteMutation.mutate(v, {
-              onSuccess: (invited) => {
-                setInviteModalOpen(false);
-                inviteForm.reset();
-                addToast({
-                  title: `Invitation sent to ${invited.email}`,
-                  variant: 'success',
-                });
-              },
-            }),
-          )}
+          id="user-form"
+          onSubmit={userForm.handleSubmit(handleSaveUser)}
           className="space-y-3"
         >
           <div>
             <label className="block text-xs font-semibold text-ink">Full Name *</label>
-            <input {...inviteForm.register('name')} className="haulora-input mt-1" />
+            <input {...userForm.register('name')} className="haulora-input mt-1" />
+            {userForm.formState.errors.name && (
+              <p className="mt-1 text-xs text-rose-600">{userForm.formState.errors.name.message}</p>
+            )}
           </div>
           <div>
             <label className="block text-xs font-semibold text-ink">Work Email *</label>
-            <input type="email" {...inviteForm.register('email')} className="haulora-input mt-1" />
+            <input type="email" {...userForm.register('email')} className="haulora-input mt-1" />
+            {userForm.formState.errors.email && (
+              <p className="mt-1 text-xs text-rose-600">{userForm.formState.errors.email.message}</p>
+            )}
           </div>
           <div>
             <label className="block text-xs font-semibold text-ink">Role</label>
-            <select {...inviteForm.register('role')} className="haulora-input mt-1">
+            <select {...userForm.register('role')} className="haulora-input mt-1">
               {(Object.keys(ROLE_LABELS) as UserRole[]).map((role) => (
                 <option key={role} value={role}>
                   {ROLE_LABELS[role]}
@@ -638,7 +1080,7 @@ export function SettingsPage() {
           </div>
           <div>
             <label className="block text-xs font-semibold text-ink">Assigned Depot</label>
-            <select {...inviteForm.register('depotId')} className="haulora-input mt-1">
+            <select {...userForm.register('depotId')} className="haulora-input mt-1">
               {depots.map((d) => (
                 <option key={d.id} value={d.id}>
                   {d.name}
@@ -646,8 +1088,60 @@ export function SettingsPage() {
               ))}
             </select>
           </div>
+          {editingUser && (
+            <div>
+              <label className="block text-xs font-semibold text-ink">
+                New Password <span className="font-normal text-muted">(leave blank to keep current)</span>
+              </label>
+              <input
+                type="password"
+                autoComplete="new-password"
+                placeholder="At least 8 characters"
+                {...userForm.register('password')}
+                className="haulora-input mt-1"
+              />
+              {userForm.formState.errors.password && (
+                <p className="mt-1 text-xs text-rose-600">
+                  {userForm.formState.errors.password.message}
+                </p>
+              )}
+            </div>
+          )}
         </form>
       </Modal>
+
+      {/* Delete Depot Confirmation */}
+      <ConfirmDialog
+        open={Boolean(deletingDepot)}
+        onClose={() => setDeletingDepot(null)}
+        onConfirm={handleDeleteDepot}
+        loading={deleteDepotMutation.isPending}
+        title={`Delete Depot ${deletingDepot?.code ?? ''}?`}
+        description={`This removes ${deletingDepot?.name ?? 'this depot'} from active hub locations. Assigned vehicles and drivers will become unassigned.`}
+        confirmLabel="Delete Depot"
+      />
+
+      {/* Delete User Confirmation */}
+      <ConfirmDialog
+        open={Boolean(deletingUser)}
+        onClose={() => setDeletingUser(null)}
+        onConfirm={handleDeleteUser}
+        loading={deleteUserMutation.isPending}
+        title={`Delete User ${deletingUser?.name ?? ''}?`}
+        description={`This revokes workspace access for ${deletingUser?.email ?? 'this account'} and deletes their user profile.`}
+        confirmLabel="Delete User"
+      />
+
+      {/* Delete Notification Rule Confirmation */}
+      <ConfirmDialog
+        open={Boolean(deletingRule)}
+        onClose={() => setDeletingRule(null)}
+        onConfirm={handleDeleteRule}
+        loading={deleteRuleMutation.isPending}
+        title={`Delete "${deletingRule?.name ?? ''}" Rule?`}
+        description="This removes all channel subscriptions (Email, SMS, In-App) for this event rule."
+        confirmLabel="Delete Rule"
+      />
     </div>
   );
 }

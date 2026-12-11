@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
   Bell,
+  Check,
   CheckCheck,
   LogOut,
   Menu,
@@ -12,7 +13,7 @@ import {
   WifiOff,
 } from 'lucide-react';
 import { USE_MOCKS } from '@/api/client';
-import { useHeaderAlerts } from '@/features/dashboard/hooks';
+import { useHeaderAlerts, useResolveAlert } from '@/features/dashboard/hooks';
 import { useCan } from '@/hooks/useCan';
 import { useUIStore, type HeaderNotification } from '@/stores/useUIStore';
 import { useAuthStore } from '@/stores/useAuthStore';
@@ -53,6 +54,8 @@ export function Header() {
   const canViewDashboard = useCan('dashboard.view');
 
   const alertsQuery = useHeaderAlerts(!USE_MOCKS && isAuthenticated && canViewDashboard, 10);
+  const resolveAlertMutation = useResolveAlert();
+  const [resolvingAll, setResolvingAll] = useState(false);
 
   const notifications: HeaderNotification[] = useMemo(() => {
     if (USE_MOCKS) {
@@ -77,6 +80,61 @@ export function Header() {
   }, [mockNotifications, alertsQuery.data, readAlertIds]);
 
   const unreadCount = notifications.filter((n) => !n.read).length;
+
+  const handleResolveSingle = (notifId: string, title: string) => {
+    markNotificationRead(notifId);
+    if (USE_MOCKS) {
+      addToast({
+        title: 'Alert dismissed',
+        description: title,
+        variant: 'info',
+      });
+      return;
+    }
+
+    resolveAlertMutation.mutate(notifId, {
+      onSuccess: () => {
+        addToast({
+          title: 'Alert resolved',
+          description: `${title} persisted as resolved across all sessions.`,
+          variant: 'success',
+        });
+      },
+      onError: (err) => {
+        addToast({
+          title: 'Failed to resolve alert',
+          description: err instanceof Error ? err.message : 'Please retry.',
+          variant: 'error',
+        });
+      },
+    });
+  };
+
+  const handleResolveAll = async () => {
+    const ids = notifications.filter((n) => !n.read).map((n) => n.id);
+    if (ids.length === 0) return;
+
+    markAllNotificationsRead(ids);
+    if (USE_MOCKS) return;
+
+    setResolvingAll(true);
+    try {
+      await Promise.all(ids.map((id) => resolveAlertMutation.mutateAsync(id)));
+      addToast({
+        title: 'All alerts resolved',
+        description: `Resolved ${ids.length} open alert${ids.length === 1 ? '' : 's'}.`,
+        variant: 'success',
+      });
+    } catch (err) {
+      addToast({
+        title: 'Some alerts could not be resolved',
+        description: err instanceof Error ? err.message : 'Please retry.',
+        variant: 'error',
+      });
+    } finally {
+      setResolvingAll(false);
+    }
+  };
 
   useKeyboardShortcut({ key: 'k', metaOrCtrl: true }, (e) => {
     e.preventDefault();
@@ -251,11 +309,12 @@ export function Header() {
                 </div>
                 <button
                   type="button"
-                  onClick={() => markAllNotificationsRead(notifications.map((n) => n.id))}
-                  className="inline-flex items-center gap-1 text-xs font-medium text-brand-600 hover:text-brand-700 dark:text-brand-400"
+                  disabled={unreadCount === 0 || resolvingAll}
+                  onClick={() => void handleResolveAll()}
+                  className="inline-flex items-center gap-1 text-xs font-medium text-brand-600 hover:text-brand-700 dark:text-brand-400 disabled:opacity-40"
                 >
                   <CheckCheck className="h-3.5 w-3.5" />
-                  Mark all read
+                  {resolvingAll ? 'Resolving...' : 'Resolve all'}
                 </button>
               </div>
 
@@ -266,7 +325,13 @@ export function Header() {
                   </li>
                 ) : (
                   notifications.map((notif) => (
-                    <li key={notif.id}>
+                    <li
+                      key={notif.id}
+                      className={cn(
+                        'flex items-start gap-2 px-4 py-3 transition-colors hover:bg-subtle/70',
+                        !notif.read && 'bg-brand-50/40 dark:bg-brand-950/20',
+                      )}
+                    >
                       <button
                         type="button"
                         onClick={() => {
@@ -274,10 +339,7 @@ export function Header() {
                           setNotifOpen(false);
                           if (notif.link) navigate(notif.link);
                         }}
-                        className={cn(
-                          'w-full px-4 py-3 text-left transition-colors hover:bg-subtle/70',
-                          !notif.read && 'bg-brand-50/40 dark:bg-brand-950/20',
-                        )}
+                        className="min-w-0 flex-1 text-left"
                       >
                         <div className="flex items-start justify-between gap-2">
                           <p className="text-xs font-semibold text-ink">{notif.title}</p>
@@ -285,6 +347,19 @@ export function Header() {
                         </div>
                         <p className="mt-1 text-xs text-muted">{notif.message}</p>
                       </button>
+
+                      {!notif.read && (
+                        <button
+                          type="button"
+                          disabled={resolveAlertMutation.isPending}
+                          onClick={() => handleResolveSingle(notif.id, notif.title)}
+                          title="Resolve & dismiss alert"
+                          aria-label={`Resolve ${notif.title}`}
+                          className="mt-0.5 shrink-0 rounded-lg border border-border bg-card p-1 text-muted transition-colors hover:border-lime-500 hover:bg-lime-50 hover:text-lime-700 dark:hover:bg-lime-950/50 dark:hover:text-lime-300 disabled:opacity-50"
+                        >
+                          <Check className="h-3.5 w-3.5" />
+                        </button>
+                      )}
                     </li>
                   ))
                 )}
