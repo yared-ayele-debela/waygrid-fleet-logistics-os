@@ -13,9 +13,11 @@ import {
   USE_MOCKS,
   type LaravelEnvelope,
   type ListQueryParams,
+  type PaginatedResult,
 } from './client';
 import { ApiError } from './errors';
 import { mockDb } from './mockDb';
+import { daysUntil } from '@/lib/format';
 
 export interface DriverInput {
   name: string;
@@ -130,16 +132,121 @@ function mapApiTrip(raw: ApiShipment): Shipment {
   };
 }
 
+function mapDriverSortKeyToLaravel(sort?: string): string | undefined {
+  if (!sort) return undefined;
+  const desc = sort.startsWith('-');
+  const raw = sort.replace(/^[-+]/, '');
+  const map: Record<string, string> = {
+    name: 'name',
+    licenseExpiry: 'license_expires_at',
+    availability: 'status',
+    performanceScore: 'performance_score',
+  };
+  const col = map[raw] ?? raw;
+  return desc ? `-${col}` : col;
+}
+
 export const driversApi = {
-  /** GET /api/v1/drivers?filter[status]=&sort=&q=&per_page=100 */
-  listDrivers: async (params: ListQueryParams = {}): Promise<Driver[]> => {
+  /** GET /api/v1/drivers?filter[status]=&filter[license_status]=&sort=&page=&per_page=&q= */
+  listPaginated: async (params: ListQueryParams = {}): Promise<PaginatedResult<Driver>> => {
     if (USE_MOCKS) {
-      return mockRequest(() => mockDb.drivers);
+      return mockRequest(() => {
+        const q = (params.q ?? '').trim().toLowerCase();
+        const statusFilter = params.filter?.status;
+        const licenseFilter = params.filter?.licenseStatus ?? params.filter?.license_status;
+
+        let items = mockDb.drivers.filter((d) => {
+          if (statusFilter && statusFilter !== 'all' && d.availability !== statusFilter) {
+            return false;
+          }
+          if (licenseFilter && licenseFilter !== 'all') {
+            const days = daysUntil(d.licenseExpiry);
+            if (licenseFilter === 'expired' && !(days < 0)) return false;
+            if (licenseFilter === 'expiring' && !(days >= 0 && days <= 30)) return false;
+            if (licenseFilter === 'valid' && !(days > 30)) return false;
+          }
+          if (q) {
+            const hay = `${d.name} ${d.email} ${d.licenseNumber} ${d.depotName} ${d.assignedVehiclePlate ?? ''}`.toLowerCase();
+            if (!hay.includes(q)) return false;
+          }
+          return true;
+        });
+
+        if (params.sort) {
+          const desc = params.sort.startsWith('-');
+          const key = params.sort.replace(/^[-+]/, '') as keyof Driver;
+          items = [...items].sort((a, b) => {
+            const av = a[key] ?? '';
+            const bv = b[key] ?? '';
+            const cmp =
+              typeof av === 'number' && typeof bv === 'number'
+                ? av - bv
+                : String(av).localeCompare(String(bv), undefined, { numeric: true });
+            return desc ? -cmp : cmp;
+          });
+        }
+
+        const page = params.page ?? 1;
+        const perPage = params.perPage ?? 10;
+        const total = items.length;
+        const lastPage = Math.max(1, Math.ceil(total / perPage));
+        const start = (page - 1) * perPage;
+        const pageItems = items.slice(start, start + perPage);
+
+        return {
+          data: pageItems,
+          meta: {
+            currentPage: page,
+            lastPage,
+            perPage,
+            total,
+            from: total === 0 ? null : start + 1,
+            to: total === 0 ? null : Math.min(start + perPage, total),
+          },
+          links: { first: null, last: null, prev: null, next: null },
+        };
+      });
     }
 
-    const query = buildQueryParams({ perPage: 100, ...params });
+    const query = buildQueryParams({
+      ...params,
+      sort: mapDriverSortKeyToLaravel(params.sort),
+    });
+
     const res = await apiClient.get<LaravelEnvelope<unknown[]>>('/drivers', { params: query });
-    return toCamelCaseDeep<ApiDriverSummary[]>(res.data.data ?? []).map((d) => mapApiDriver(d));
+    const rawItems = toCamelCaseDeep<ApiDriverSummary[]>(res.data.data ?? []);
+    const meta = toCamelCaseDeep<{
+      currentPage?: number;
+      lastPage?: number;
+      perPage?: number;
+      total?: number;
+      from?: number | null;
+      to?: number | null;
+    }>(res.data.meta ?? {});
+
+    return {
+      data: rawItems.map((d) => mapApiDriver(d)),
+      meta: {
+        currentPage: meta.currentPage ?? params.page ?? 1,
+        lastPage: meta.lastPage ?? 1,
+        perPage: meta.perPage ?? params.perPage ?? 10,
+        total: meta.total ?? rawItems.length,
+        from: meta.from ?? null,
+        to: meta.to ?? null,
+      },
+      links: {
+        first: res.data.links?.first ?? null,
+        last: res.data.links?.last ?? null,
+        prev: res.data.links?.prev ?? null,
+        next: res.data.links?.next ?? null,
+      },
+    };
+  },
+
+  /** GET /api/v1/drivers?filter[status]=&sort=&q=&per_page=100 */
+  listDrivers: async (params: ListQueryParams = {}): Promise<Driver[]> => {
+    const result = await driversApi.listPaginated({ page: 1, perPage: 100, ...params });
+    return result.data;
   },
 
   /** GET /api/v1/drivers/:id + /trips + /hours-of-service + /violations */

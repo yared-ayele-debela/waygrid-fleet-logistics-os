@@ -16,7 +16,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { useAddFuelEntry, useFuelOverview } from '@/features/fuel/hooks';
+import { useAddFuelEntry, useFuelLogs, useFuelOverview } from '@/features/fuel/hooks';
 import { useAllVehicles } from '@/features/vehicles/hooks';
 import { useDrivers } from '@/features/drivers/hooks';
 import {
@@ -27,11 +27,13 @@ import {
   SkeletonKpiGrid,
   StatusBadge,
   type ColumnDef,
+  type SortState,
   type TableFilterConfig,
 } from '@/components/shared';
 import { AddFuelEntryModal } from '@/features/fuel/AddFuelEntryModal';
 import type { FuelEntry } from '@/types';
 import { useCan } from '@/hooks/useCan';
+import { useDebounce } from '@/hooks/useDebounce';
 import { useUIStore } from '@/stores/useUIStore';
 import { formatCurrency, formatNumber, formatShortDate } from '@/lib/format';
 
@@ -41,7 +43,36 @@ export function FuelPage() {
 
   const [addOpen, setAddOpen] = useState(false);
 
+  // Server-side list controls: ?filter[is_anomaly]=&sort=&page=&per_page=&q=
+  const [search, setSearch] = useState('');
+  const debouncedSearch = useDebounce(search, 250);
+  const [filterValues, setFilterValues] = useState<Record<string, string>>({});
+  const [sortState, setSortState] = useState<SortState | null>({
+    key: 'date',
+    direction: 'desc',
+  });
+  const [page, setPage] = useState(1);
+  const pageSize = 10;
+
+  const sortParam = sortState
+    ? `${sortState.direction === 'desc' ? '-' : ''}${sortState.key}`
+    : undefined;
+
   const fuelQuery = useFuelOverview();
+  const fuelLogsQuery = useFuelLogs({
+    q: debouncedSearch,
+    sort: sortParam,
+    page,
+    perPage: pageSize,
+    filter: {
+      isAnomaly:
+        filterValues.anomaly === 'anomaly'
+          ? true
+          : filterValues.anomaly === 'normal'
+            ? false
+            : undefined,
+    },
+  });
   const vehiclesQuery = useAllVehicles();
   const driversQuery = useDrivers();
   const addMutation = useAddFuelEntry();
@@ -73,8 +104,6 @@ export function FuelPage() {
       {
         key: 'vehiclePlate',
         header: 'Vehicle & Driver',
-        sortable: true,
-        sortValue: (f) => f.vehiclePlate,
         render: (f) => (
           <div>
             <p className="font-mono text-xs font-bold text-ink">{f.vehiclePlate}</p>
@@ -104,8 +133,6 @@ export function FuelPage() {
       {
         key: 'litersPer100Km',
         header: 'Burn Rate',
-        sortable: true,
-        sortValue: (f) => f.litersPer100Km,
         align: 'right',
         render: (f) => (
           <span
@@ -122,8 +149,6 @@ export function FuelPage() {
       {
         key: 'costPerKmUsd',
         header: 'Cost / km',
-        sortable: true,
-        sortValue: (f) => f.costPerKmUsd,
         align: 'right',
         render: (f) => (
           <span className="text-xs font-medium text-ink">${f.costPerKmUsd.toFixed(2)}</span>
@@ -183,7 +208,9 @@ export function FuelPage() {
     );
   }
 
-  const { entries, costPerKmTrend, summary } = fuelQuery.data;
+  const { costPerKmTrend, summary } = fuelQuery.data;
+  const pagedEntries = fuelLogsQuery.data?.data ?? [];
+  const totalCount = fuelLogsQuery.data?.meta.total ?? pagedEntries.length;
 
   return (
     <div className="space-y-6">
@@ -281,14 +308,36 @@ export function FuelPage() {
         </div>
       </div>
 
-      {/* Fuel Log Table */}
+      {/* Server-Side Paginated / Filtered / Sorted Fuel Log Table */}
       <DataTable
-        data={entries}
+        data={pagedEntries}
         columns={columns}
         getRowId={(f) => f.id}
-        searchPlaceholder="Search plate, driver, station, city..."
+        manualMode
+        totalCount={totalCount}
+        currentPage={page}
+        onPageChange={setPage}
+        searchValue={search}
+        onSearchChange={setSearch}
+        filterValues={filterValues}
+        onFilterChange={setFilterValues}
+        sortState={sortState}
+        onSortChange={(next) => {
+          setSortState(next);
+          setPage(1);
+        }}
+        searchPlaceholder="Search plate, driver, station..."
         filters={filters}
-        pageSize={10}
+        pageSize={pageSize}
+        loading={fuelLogsQuery.isLoading}
+        error={
+          fuelLogsQuery.isError
+            ? fuelLogsQuery.error instanceof Error
+              ? fuelLogsQuery.error.message
+              : 'Unable to load fuel logs.'
+            : null
+        }
+        onRetry={() => void fuelLogsQuery.refetch()}
       />
 
       <AddFuelEntryModal

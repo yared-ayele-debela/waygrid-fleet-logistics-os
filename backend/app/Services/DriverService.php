@@ -16,7 +16,10 @@ class DriverService
 {
     public function list(Request $request): LengthAwarePaginator
     {
-        return Driver::query()
+        $rawSort = trim((string) $request->input('sort', ''));
+        $sortByName = $rawSort === 'name' || $rawSort === '-name';
+
+        $query = Driver::query()
             ->with(['user', 'depot', 'currentVehicle'])
             ->withCount(['shipments', 'violations'])
             ->filterQuery($request, [
@@ -27,12 +30,33 @@ class DriverService
                     'expiring' => fn ($q, $val) => filter_var($val, FILTER_VALIDATE_BOOLEAN)
                         ? $q->licenseExpiringWithin(30)
                         : $q,
+                    'license_status' => function ($q, $val): void {
+                        $today = now()->toDateString();
+                        $in30Days = now()->addDays(30)->toDateString();
+                        match (strtolower((string) $val)) {
+                            'expired' => $q->whereDate('license_expires_at', '<', $today),
+                            'expiring', 'expiring_soon' => $q
+                                ->whereDate('license_expires_at', '>=', $today)
+                                ->whereDate('license_expires_at', '<=', $in30Days),
+                            'valid' => $q->whereDate('license_expires_at', '>', $in30Days),
+                            default => null,
+                        };
+                    },
                 ],
                 'sorts' => ['performance_score', 'hours_this_week', 'license_expires_at', 'status', 'created_at'],
-                'searchable' => ['license_number', 'phone', 'user.name', 'user.email', 'depot.name'],
-                'default_sort' => '-performance_score',
-            ])
-            ->paginate(Driver::resolvePerPage($request));
+                'searchable' => ['license_number', 'phone', 'user.name', 'user.email', 'depot.name', 'currentVehicle.plate'],
+                'default_sort' => $sortByName ? '' : '-performance_score',
+            ]);
+
+        if ($sortByName) {
+            $direction = str_starts_with($rawSort, '-') ? 'desc' : 'asc';
+            $query->orderBy(
+                User::select('name')->whereColumn('users.id', 'drivers.user_id')->limit(1),
+                $direction,
+            );
+        }
+
+        return $query->paginate(Driver::resolvePerPage($request));
     }
 
     public function create(array $data): Driver

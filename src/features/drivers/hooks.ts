@@ -1,10 +1,11 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { ListQueryParams } from '@/api/client';
 import { driversApi, type DriverInput } from '@/api/drivers';
 
 export const driverKeys = {
   all: ['drivers'] as const,
   list: (params?: ListQueryParams) => [...driverKeys.all, 'list', params ?? {}] as const,
+  paginated: (params: ListQueryParams) => [...driverKeys.all, 'paginated', params] as const,
   detail: (id: string) => [...driverKeys.all, 'detail', id] as const,
 };
 
@@ -12,6 +13,14 @@ export function useDrivers(params?: ListQueryParams) {
   return useQuery({
     queryKey: driverKeys.list(params),
     queryFn: () => driversApi.listDrivers(params),
+  });
+}
+
+export function useDriversPage(params: ListQueryParams) {
+  return useQuery({
+    queryKey: driverKeys.paginated(params),
+    queryFn: () => driversApi.listPaginated(params),
+    placeholderData: keepPreviousData,
   });
 }
 

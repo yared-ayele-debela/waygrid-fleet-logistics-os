@@ -3,6 +3,8 @@ import { useNavigate } from 'react-router-dom';
 import {
   AlertTriangle,
   Award,
+  ChevronLeft,
+  ChevronRight,
   Edit3,
   LayoutGrid,
   Plus,
@@ -16,6 +18,7 @@ import type { DriverInput } from '@/api/drivers';
 import {
   useCreateDriver,
   useDrivers,
+  useDriversPage,
   useUpdateDriver,
 } from '@/features/drivers/hooks';
 import { useAllVehicles, useDepots } from '@/features/vehicles/hooks';
@@ -27,11 +30,13 @@ import {
   SkeletonCard,
   StatusBadge,
   type ColumnDef,
+  type SortState,
   type TableFilterConfig,
 } from '@/components/shared';
 import { DriverFormDrawer } from '@/features/drivers/DriverFormDrawer';
 import type { Driver } from '@/types';
 import { useCan } from '@/hooks/useCan';
+import { useDebounce } from '@/hooks/useDebounce';
 import { useUIStore } from '@/stores/useUIStore';
 import { daysUntil, formatDistance, formatPercent, formatShortDate } from '@/lib/format';
 import { cn } from '@/lib/cn';
@@ -52,12 +57,36 @@ export function DriversPage() {
   const addToast = useUIStore((s) => s.addToast);
 
   const [viewMode, setViewMode] = useState<'cards' | 'table'>('cards');
-  const [cardSearch, setCardSearch] = useState('');
-  const [availabilityFilter, setAvailabilityFilter] = useState('all');
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [editingDriver, setEditingDriver] = useState<Driver | null>(null);
 
-  const driversQuery = useDrivers();
+  // Server-side list controls: ?filter[status]=&filter[license_status]=&sort=&page=&per_page=&q=
+  const [search, setSearch] = useState('');
+  const debouncedSearch = useDebounce(search, 250);
+  const [filterValues, setFilterValues] = useState<Record<string, string>>({});
+  const [sortState, setSortState] = useState<SortState | null>({
+    key: 'performanceScore',
+    direction: 'desc',
+  });
+  const [page, setPage] = useState(1);
+  const pageSize = viewMode === 'cards' ? 12 : 10;
+
+  const sortParam = sortState
+    ? `${sortState.direction === 'desc' ? '-' : ''}${sortState.key}`
+    : undefined;
+
+  const driversPageQuery = useDriversPage({
+    q: debouncedSearch,
+    sort: sortParam,
+    page,
+    perPage: pageSize,
+    filter: {
+      status: filterValues.availability,
+      licenseStatus: filterValues.license,
+    },
+  });
+
+  const kpiDriversQuery = useDrivers();
   const depotsQuery = useDepots();
   const vehiclesQuery = useAllVehicles();
   const createDriverMutation = useCreateDriver();
@@ -94,43 +123,32 @@ export function DriversPage() {
     }
   };
 
-  const drivers = driversQuery.data ?? [];
+  const drivers = driversPageQuery.data?.data ?? [];
+  const totalCount = driversPageQuery.data?.meta.total ?? drivers.length;
+  const totalPages = Math.max(1, driversPageQuery.data?.meta.lastPage ?? Math.ceil(totalCount / pageSize));
+  const safePage = Math.min(page, totalPages);
+  const kpiPool = kpiDriversQuery.data ?? drivers;
   const depots = depotsQuery.data ?? [];
   const vehicles = vehiclesQuery.data ?? [];
+  const availabilityFilter = filterValues.availability || 'all';
 
   const stats = useMemo(() => {
-    const active = drivers.filter((d) =>
+    const active = kpiPool.filter((d) =>
       ['available', 'on_duty', 'driving'].includes(d.availability),
     ).length;
-    const expiring = drivers.filter((d) => daysUntil(d.licenseExpiry) <= 30).length;
+    const expiring = kpiPool.filter((d) => daysUntil(d.licenseExpiry) <= 30).length;
     const avgScore =
-      drivers.length > 0
+      kpiPool.length > 0
         ? Math.round(
-            drivers.reduce((s, d) => s + d.performanceScore, 0) / drivers.length,
+            kpiPool.reduce((s, d) => s + d.performanceScore, 0) / kpiPool.length,
           )
         : 0;
-    const openViolations = drivers.reduce(
+    const openViolations = kpiPool.reduce(
       (sum, d) => sum + d.violations.filter((v) => !v.resolved).length,
       0,
     );
-    return { total: drivers.length, active, expiring, avgScore, openViolations };
-  }, [drivers]);
-
-  const filteredCards = useMemo(() => {
-    const q = cardSearch.trim().toLowerCase();
-    return drivers.filter((d) => {
-      if (availabilityFilter !== 'all' && d.availability !== availabilityFilter) {
-        return false;
-      }
-      if (!q) return true;
-      return (
-        d.name.toLowerCase().includes(q) ||
-        d.licenseNumber.toLowerCase().includes(q) ||
-        d.depotName.toLowerCase().includes(q) ||
-        (d.assignedVehiclePlate ?? '').toLowerCase().includes(q)
-      );
-    });
-  }, [drivers, cardSearch, availabilityFilter]);
+    return { total: kpiPool.length, active, expiring, avgScore, openViolations };
+  }, [kpiPool]);
 
   const tableFilters: TableFilterConfig<Driver>[] = useMemo(
     () => [
@@ -237,8 +255,6 @@ export function DriversPage() {
       {
         key: 'assignedVehiclePlate',
         header: 'Assigned Vehicle',
-        sortable: true,
-        sortValue: (d) => d.assignedVehiclePlate ?? 'zzz',
         render: (d) =>
           d.assignedVehiclePlate && d.assignedVehicleId ? (
             <button
@@ -302,7 +318,10 @@ export function DriversPage() {
           >
             <button
               type="button"
-              onClick={() => setViewMode('cards')}
+              onClick={() => {
+                setViewMode('cards');
+                setPage(1);
+              }}
               aria-pressed={viewMode === 'cards'}
               className={cn(
                 'inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold transition-all',
@@ -314,7 +333,10 @@ export function DriversPage() {
             </button>
             <button
               type="button"
-              onClick={() => setViewMode('table')}
+              onClick={() => {
+                setViewMode('table');
+                setPage(1);
+              }}
               aria-pressed={viewMode === 'table'}
               className={cn(
                 'inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold transition-all',
@@ -380,34 +402,47 @@ export function DriversPage() {
           data={drivers}
           columns={columns}
           getRowId={(d) => d.id}
+          manualMode
+          totalCount={totalCount}
+          currentPage={page}
+          onPageChange={setPage}
+          searchValue={search}
+          onSearchChange={setSearch}
+          filterValues={filterValues}
+          onFilterChange={setFilterValues}
+          sortState={sortState}
+          onSortChange={(next) => {
+            setSortState(next);
+            setPage(1);
+          }}
           searchPlaceholder="Search driver name, license, vehicle..."
           filters={tableFilters}
-          pageSize={10}
-          loading={driversQuery.isLoading}
+          pageSize={pageSize}
+          loading={driversPageQuery.isLoading}
           error={
-            driversQuery.isError
-              ? driversQuery.error instanceof Error
-                ? driversQuery.error.message
+            driversPageQuery.isError
+              ? driversPageQuery.error instanceof Error
+                ? driversPageQuery.error.message
                 : 'Failed to load drivers.'
               : null
           }
-          onRetry={() => driversQuery.refetch()}
+          onRetry={() => void driversPageQuery.refetch()}
           onRowClick={(d) => navigate(`/drivers/${d.id}`)}
         />
-      ) : driversQuery.isLoading ? (
+      ) : driversPageQuery.isLoading ? (
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
           {Array.from({ length: 8 }).map((_, i) => (
             <SkeletonCard key={i} />
           ))}
         </div>
-      ) : driversQuery.isError ? (
+      ) : driversPageQuery.isError ? (
         <ErrorState
           message={
-            driversQuery.error instanceof Error
-              ? driversQuery.error.message
+            driversPageQuery.error instanceof Error
+              ? driversPageQuery.error.message
               : 'Failed to load drivers.'
           }
-          onRetry={() => driversQuery.refetch()}
+          onRetry={() => void driversPageQuery.refetch()}
         />
       ) : (
         <div className="space-y-4">
@@ -417,8 +452,11 @@ export function DriversPage() {
               <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted" />
               <input
                 type="search"
-                value={cardSearch}
-                onChange={(e) => setCardSearch(e.target.value)}
+                value={search}
+                onChange={(e) => {
+                  setSearch(e.target.value);
+                  setPage(1);
+                }}
                 placeholder="Search drivers, license, plate..."
                 aria-label="Search drivers"
                 className="haulora-input rounded-full pl-9 py-1.5"
@@ -430,7 +468,13 @@ export function DriversPage() {
                 <button
                   key={status}
                   type="button"
-                  onClick={() => setAvailabilityFilter(status)}
+                  onClick={() => {
+                    setFilterValues((prev) => ({
+                      ...prev,
+                      availability: status === 'all' ? '' : status,
+                    }));
+                    setPage(1);
+                  }}
                   className={cn(
                     'rounded-full px-3 py-1.5 text-xs font-semibold transition-all',
                     availabilityFilter === status
@@ -444,7 +488,7 @@ export function DriversPage() {
             </div>
           </div>
 
-          {filteredCards.length === 0 ? (
+          {drivers.length === 0 ? (
             <EmptyState
               title="No drivers matched"
               description="Adjust your search or availability filter to view drivers."
@@ -452,8 +496,9 @@ export function DriversPage() {
                 <button
                   type="button"
                   onClick={() => {
-                    setCardSearch('');
-                    setAvailabilityFilter('all');
+                    setSearch('');
+                    setFilterValues({});
+                    setPage(1);
                   }}
                   className="haulora-btn-secondary"
                 >
@@ -462,8 +507,9 @@ export function DriversPage() {
               }
             />
           ) : (
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-              {filteredCards.map((driver) => {
+            <>
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+                {drivers.map((driver) => {
                 const lic = getLicenseMeta(driver.licenseExpiry);
                 return (
                   <article
@@ -538,7 +584,47 @@ export function DriversPage() {
                   </article>
                 );
               })}
-            </div>
+              </div>
+
+              {totalPages > 1 && (
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-border bg-card px-4 py-3 text-xs text-muted">
+                  <p>
+                    Showing{' '}
+                    <span className="font-semibold text-ink">
+                      {totalCount === 0 ? 0 : (safePage - 1) * pageSize + 1}
+                    </span>
+                    –
+                    <span className="font-semibold text-ink">
+                      {Math.min(safePage * pageSize, totalCount)}
+                    </span>{' '}
+                    of <span className="font-semibold text-ink">{totalCount}</span> drivers
+                  </p>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setPage(Math.max(1, safePage - 1))}
+                      disabled={safePage <= 1}
+                      aria-label="Previous page"
+                      className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-border bg-card text-ink transition-colors hover:bg-subtle disabled:opacity-40"
+                    >
+                      <ChevronLeft className="h-4 w-4" />
+                    </button>
+                    <span className="px-2.5 font-medium text-ink">
+                      Page {safePage} / {totalPages}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setPage(Math.min(totalPages, safePage + 1))}
+                      disabled={safePage >= totalPages}
+                      aria-label="Next page"
+                      className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-border bg-card text-ink transition-colors hover:bg-subtle disabled:opacity-40"
+                    >
+                      <ChevronRight className="h-4 w-4" />
+                    </button>
+                  </div>
+                </div>
+              )}
+            </>
           )}
         </div>
       )}

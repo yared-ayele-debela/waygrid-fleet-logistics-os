@@ -2,10 +2,13 @@ import type { FuelEntry } from '@/types';
 import type { ApiFuelLog } from '@/types/api';
 import {
   apiClient,
+  buildQueryParams,
   mockRequest,
   toCamelCaseDeep,
   USE_MOCKS,
   type LaravelEnvelope,
+  type ListQueryParams,
+  type PaginatedResult,
 } from './client';
 import { ApiError } from './errors';
 import { mockDb } from './mockDb';
@@ -60,7 +63,114 @@ function mapApiFuelLog(raw: ApiFuelLog): FuelEntry {
   };
 }
 
+function mapFuelSortKeyToLaravel(sort?: string): string | undefined {
+  if (!sort) return undefined;
+  const desc = sort.startsWith('-');
+  const raw = sort.replace(/^[-+]/, '');
+  const map: Record<string, string> = {
+    date: 'filled_at',
+    station: 'station',
+    liters: 'liters',
+    anomaly: 'is_anomaly',
+    totalCostUsd: 'cost',
+  };
+  const col = map[raw] ?? raw;
+  return desc ? `-${col}` : col;
+}
+
 export const fuelApi = {
+  /** GET /api/v1/fuel-logs?filter[is_anomaly]=&sort=&page=&per_page=&q= */
+  listLogs: async (params: ListQueryParams = {}): Promise<PaginatedResult<FuelEntry>> => {
+    if (USE_MOCKS) {
+      return mockRequest(() => {
+        const q = (params.q ?? '').trim().toLowerCase();
+        const anomalyFilter = params.filter?.isAnomaly ?? params.filter?.is_anomaly;
+
+        let items = mockDb.fuelEntries.filter((f) => {
+          if (anomalyFilter !== undefined && anomalyFilter !== null && anomalyFilter !== '') {
+            const wantAnomaly =
+              anomalyFilter === true || anomalyFilter === 'true' || anomalyFilter === 'anomaly';
+            if (f.anomaly !== wantAnomaly) return false;
+          }
+          if (q) {
+            const hay = `${f.vehiclePlate} ${f.driverName} ${f.station} ${f.city}`.toLowerCase();
+            if (!hay.includes(q)) return false;
+          }
+          return true;
+        });
+
+        const sortKey = params.sort ?? '-date';
+        const desc = sortKey.startsWith('-');
+        const key = sortKey.replace(/^[-+]/, '') as keyof FuelEntry;
+        items = [...items].sort((a, b) => {
+          const av = a[key] ?? '';
+          const bv = b[key] ?? '';
+          const cmp =
+            typeof av === 'number' && typeof bv === 'number'
+              ? av - bv
+              : typeof av === 'boolean' && typeof bv === 'boolean'
+                ? Number(av) - Number(bv)
+                : String(av).localeCompare(String(bv), undefined, { numeric: true });
+          return desc ? -cmp : cmp;
+        });
+
+        const page = params.page ?? 1;
+        const perPage = params.perPage ?? 10;
+        const total = items.length;
+        const lastPage = Math.max(1, Math.ceil(total / perPage));
+        const start = (page - 1) * perPage;
+        const pageItems = items.slice(start, start + perPage);
+
+        return {
+          data: pageItems,
+          meta: {
+            currentPage: page,
+            lastPage,
+            perPage,
+            total,
+            from: total === 0 ? null : start + 1,
+            to: total === 0 ? null : Math.min(start + perPage, total),
+          },
+          links: { first: null, last: null, prev: null, next: null },
+        };
+      });
+    }
+
+    const query = buildQueryParams({
+      ...params,
+      sort: mapFuelSortKeyToLaravel(params.sort),
+    });
+
+    const res = await apiClient.get<LaravelEnvelope<unknown[]>>('/fuel-logs', { params: query });
+    const rawItems = toCamelCaseDeep<ApiFuelLog[]>(res.data.data ?? []);
+    const meta = toCamelCaseDeep<{
+      currentPage?: number;
+      lastPage?: number;
+      perPage?: number;
+      total?: number;
+      from?: number | null;
+      to?: number | null;
+    }>(res.data.meta ?? {});
+
+    return {
+      data: rawItems.map(mapApiFuelLog),
+      meta: {
+        currentPage: meta.currentPage ?? params.page ?? 1,
+        lastPage: meta.lastPage ?? 1,
+        perPage: meta.perPage ?? params.perPage ?? 10,
+        total: meta.total ?? rawItems.length,
+        from: meta.from ?? null,
+        to: meta.to ?? null,
+      },
+      links: {
+        first: res.data.links?.first ?? null,
+        last: res.data.links?.last ?? null,
+        prev: res.data.links?.prev ?? null,
+        next: res.data.links?.next ?? null,
+      },
+    };
+  },
+
   /** GET /api/v1/fuel-logs + /api/v1/fuel/cost-per-km */
   getFuelOverview: async (): Promise<FuelOverviewPayload> => {
     if (USE_MOCKS) {

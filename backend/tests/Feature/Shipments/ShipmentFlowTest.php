@@ -7,7 +7,9 @@ use App\Models\Location;
 use App\Models\User;
 use Database\Seeders\DatabaseSeeder;
 use Database\Seeders\RolePermissionSeeder;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Storage;
 use Laravel\Sanctum\Sanctum;
 
 beforeEach(function (): void {
@@ -113,5 +115,130 @@ it('returns dashboard KPIs, status breakdown, weekly shipments, activity, and al
         ->assertJsonCount(7, 'data');
 
     $this->getJson('/api/v1/dashboard/activity')->assertOk();
-    $this->getJson('/api/v1/dashboard/alerts')->assertOk();
+    $alertsRes = $this->getJson('/api/v1/dashboard/alerts')->assertOk();
+
+    $firstAlertId = $alertsRes->json('data.0.public_id');
+    if ($firstAlertId !== null) {
+        $initialOpenCount = count($alertsRes->json('data'));
+
+        $resolvedRes = $this->patchJson("/api/v1/alerts/{$firstAlertId}/resolve")
+            ->assertOk();
+
+        expect($resolvedRes->json('data.resolved_at'))->not->toBeNull();
+
+        $afterIds = collect($this->getJson('/api/v1/dashboard/alerts')->assertOk()->json('data'))
+            ->pluck('public_id')
+            ->all();
+
+        expect($afterIds)->not->toContain($firstAlertId);
+        expect($initialOpenCount)->toBeGreaterThan(0);
+    }
+});
+
+it('uploads and downloads multipart shipment documents and POD signature/photo', function (): void {
+    Storage::fake('public');
+
+    $dispatcher = User::factory()->withRole(UserRole::Dispatcher)->create();
+    Sanctum::actingAs($dispatcher);
+
+    $origin = Location::factory()->create(['region' => 'EU', 'city' => 'Rotterdam']);
+    $destination = Location::factory()->create(['region' => 'EU', 'city' => 'Berlin']);
+
+    $created = $this->postJson('/api/v1/shipments', [
+        'origin_id' => $origin->id,
+        'destination_id' => $destination->id,
+        'customer_name' => 'Nordic Cold Chain',
+        'scheduled_start' => now()->addHour()->toIso8601String(),
+        'scheduled_end' => now()->addHours(10)->toIso8601String(),
+    ])->assertCreated();
+
+    $shipmentId = $created->json('data.id');
+
+    $bolFile = UploadedFile::fake()->create('bill-of-lading.pdf', 84, 'application/pdf');
+    $docRes = $this->post("/api/v1/shipments/{$shipmentId}/documents", [
+        'name' => 'bill-of-lading.pdf',
+        'type' => 'BOL',
+        'file' => $bolFile,
+    ], ['Accept' => 'application/json'])
+        ->assertCreated()
+        ->assertJsonPath('data.has_file', true);
+
+    $docId = $docRes->json('data.id');
+    Storage::disk('public')->assertExists($docRes->json('data.file_path'));
+
+    $this->get("/api/v1/shipments/{$shipmentId}/documents/{$docId}/download")
+        ->assertOk()
+        ->assertHeader('content-disposition');
+
+    $signature = UploadedFile::fake()->create('pod-signature.png', 24, 'image/png');
+    $photo = UploadedFile::fake()->create('dock-photo.jpg', 120, 'image/jpeg');
+
+    $podRes = $this->post("/api/v1/shipments/{$shipmentId}/proof-of-delivery", [
+        'signed_by' => 'Dock Lead Hoffman',
+        'notes' => 'Delivered to Bay 4 intact.',
+        'signature' => $signature,
+        'photo' => $photo,
+    ], ['Accept' => 'application/json'])
+        ->assertCreated()
+        ->assertJsonPath('data.signed_by', 'Dock Lead Hoffman');
+
+    Storage::disk('public')->assertExists($podRes->json('data.signature_path'));
+    Storage::disk('public')->assertExists($podRes->json('data.photo_path'));
+    expect($podRes->json('data.signature_url'))->not->toBeNull();
+    expect($podRes->json('data.photo_url'))->not->toBeNull();
+});
+
+it('supports server-side pagination, filtering, search, and weight sorting on shipments', function (): void {
+    $dispatcher = User::factory()->withRole(UserRole::Dispatcher)->create();
+    Sanctum::actingAs($dispatcher);
+
+    $euOrigin = Location::factory()->create(['region' => 'EU', 'city' => 'Rotterdam']);
+    $euDest = Location::factory()->create(['region' => 'EU', 'city' => 'Hamburg']);
+    $usOrigin = Location::factory()->create(['region' => 'US', 'city' => 'Chicago']);
+    $usDest = Location::factory()->create(['region' => 'US', 'city' => 'Dallas']);
+
+    $this->postJson('/api/v1/shipments', [
+        'origin_id' => $euOrigin->id,
+        'destination_id' => $euDest->id,
+        'customer_name' => 'Alpha Heavy Logistics',
+        'scheduled_start' => now()->addHours(2)->toIso8601String(),
+        'scheduled_end' => now()->addHours(10)->toIso8601String(),
+        'freight_units' => [
+            ['description' => 'Steel Coils', 'weight_kg' => 8500, 'pallets' => 4, 'route_code' => 'RTM-HAM'],
+        ],
+    ])->assertCreated();
+
+    $this->postJson('/api/v1/shipments', [
+        'origin_id' => $euOrigin->id,
+        'destination_id' => $euDest->id,
+        'customer_name' => 'Beta Light Parcels',
+        'scheduled_start' => now()->addHours(3)->toIso8601String(),
+        'scheduled_end' => now()->addHours(12)->toIso8601String(),
+        'freight_units' => [
+            ['description' => 'Electronics Boxes', 'weight_kg' => 1200, 'pallets' => 2, 'route_code' => 'RTM-HAM'],
+        ],
+    ])->assertCreated();
+
+    $this->postJson('/api/v1/shipments', [
+        'origin_id' => $usOrigin->id,
+        'destination_id' => $usDest->id,
+        'customer_name' => 'US Corridor Freight',
+        'scheduled_start' => now()->addHours(4)->toIso8601String(),
+        'scheduled_end' => now()->addHours(14)->toIso8601String(),
+        'freight_units' => [
+            ['description' => 'Machinery', 'weight_kg' => 5000, 'pallets' => 3, 'route_code' => 'CHI-DAL'],
+        ],
+    ])->assertCreated();
+
+    $this->getJson('/api/v1/shipments?filter[region]=EU&sort=-freight_units_sum_weight_kg&page=1&per_page=1')
+        ->assertOk()
+        ->assertJsonCount(1, 'data')
+        ->assertJsonPath('meta.total', 2)
+        ->assertJsonPath('meta.last_page', 2)
+        ->assertJsonPath('data.0.customer_name', 'Alpha Heavy Logistics');
+
+    $this->getJson('/api/v1/shipments?filter[region]=EU&sort=-freight_units_sum_weight_kg&page=2&per_page=1')
+        ->assertOk()
+        ->assertJsonCount(1, 'data')
+        ->assertJsonPath('data.0.customer_name', 'Beta Light Parcels');
 });

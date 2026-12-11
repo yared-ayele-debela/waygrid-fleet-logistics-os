@@ -21,7 +21,7 @@ class FuelService
                     'driver_id' => 'driver_id',
                     'is_anomaly' => fn ($q, $v) => $q->where('is_anomaly', filter_var($v, FILTER_VALIDATE_BOOLEAN)),
                 ],
-                'sorts' => ['filled_at', 'cost', 'liters', 'odometer_km'],
+                'sorts' => ['filled_at', 'cost', 'liters', 'odometer_km', 'station', 'is_anomaly'],
                 'searchable' => ['station', 'vehicle.plate', 'driver.user.name'],
                 'default_sort' => '-filled_at',
             ])

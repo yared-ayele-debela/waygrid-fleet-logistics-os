@@ -1,11 +1,17 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { ListQueryParams } from '@/api/client';
-import { shipmentsApi, type CreateShipmentInput } from '@/api/shipments';
-import type { ShipmentDocument, ShipmentStatus } from '@/types';
+import {
+  shipmentsApi,
+  type CreateShipmentInput,
+  type ShipmentDocumentUploadInput,
+  type SignPodInput,
+} from '@/api/shipments';
+import type { ShipmentStatus } from '@/types';
 
 export const shipmentKeys = {
   all: ['shipments'] as const,
   list: (params?: ListQueryParams) => [...shipmentKeys.all, 'list', params ?? {}] as const,
+  paginated: (params: ListQueryParams) => [...shipmentKeys.all, 'paginated', params] as const,
   detail: (id: string) => [...shipmentKeys.all, 'detail', id] as const,
   freightUnits: (params?: ListQueryParams) => ['freight-units', params ?? {}] as const,
 };
@@ -14,6 +20,14 @@ export function useShipments(params?: ListQueryParams) {
   return useQuery({
     queryKey: shipmentKeys.list(params),
     queryFn: () => shipmentsApi.listShipments(params),
+  });
+}
+
+export function useShipmentsPage(params: ListQueryParams) {
+  return useQuery({
+    queryKey: shipmentKeys.paginated(params),
+    queryFn: () => shipmentsApi.listPaginated(params),
+    placeholderData: keepPreviousData,
   });
 }
 
@@ -61,7 +75,7 @@ export function useUpdateShipmentStatus(id: string) {
 export function useSignShipmentPod(id: string) {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (signedBy: string) => shipmentsApi.signPod(id, signedBy),
+    mutationFn: (input: SignPodInput) => shipmentsApi.signPod(id, input),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: shipmentKeys.detail(id) });
       void queryClient.invalidateQueries({ queryKey: shipmentKeys.all });
@@ -73,7 +87,7 @@ export function useSignShipmentPod(id: string) {
 export function useAddShipmentDocument(id: string) {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (doc: Omit<ShipmentDocument, 'id'>) => shipmentsApi.addDocument(id, doc),
+    mutationFn: (doc: ShipmentDocumentUploadInput) => shipmentsApi.addDocument(id, doc),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: shipmentKeys.detail(id) });
     },
