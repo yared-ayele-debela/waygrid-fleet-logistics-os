@@ -2,13 +2,16 @@ import { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   AlertTriangle,
+  Check,
   CheckCircle2,
+  Copy,
+  ExternalLink,
   Package,
   Plus,
   Route,
   Truck,
 } from 'lucide-react';
-import { useCreateShipment, useShipments } from '@/features/shipments/hooks';
+import { useCreateShipment, useShipments, useShipmentsPage } from '@/features/shipments/hooks';
 import { useAllVehicles } from '@/features/vehicles/hooks';
 import { useDrivers } from '@/features/drivers/hooks';
 import {
@@ -16,11 +19,13 @@ import {
   KpiCard,
   StatusBadge,
   type ColumnDef,
+  type SortState,
   type TableFilterConfig,
 } from '@/components/shared';
 import { CreateShipmentModal } from '@/features/transportations/CreateShipmentModal';
 import type { Shipment, ShipmentStatus } from '@/types';
 import { useCan } from '@/hooks/useCan';
+import { useDebounce } from '@/hooks/useDebounce';
 import { useUIStore } from '@/stores/useUIStore';
 import {
   formatCurrency,
@@ -47,26 +52,50 @@ export function TransportationsPage() {
 
   const [statusTab, setStatusTab] = useState<'all' | ShipmentStatus>('all');
   const [createOpen, setCreateOpen] = useState(false);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
 
-  const shipmentsQuery = useShipments();
+  // Server-side list controls: ?filter[status]=&filter[region]=&sort=&page=&per_page=&q=
+  const [search, setSearch] = useState('');
+  const debouncedSearch = useDebounce(search, 250);
+  const [filterValues, setFilterValues] = useState<Record<string, string>>({});
+  const [sortState, setSortState] = useState<SortState | null>({
+    key: 'estimatedArrival',
+    direction: 'desc',
+  });
+  const [page, setPage] = useState(1);
+  const pageSize = 12;
+
+  const sortParam = sortState
+    ? `${sortState.direction === 'desc' ? '-' : ''}${sortState.key}`
+    : undefined;
+
+  const shipmentsPageQuery = useShipmentsPage({
+    q: debouncedSearch,
+    sort: sortParam,
+    page,
+    perPage: pageSize,
+    filter: {
+      status: statusTab === 'all' ? undefined : statusTab,
+      region: filterValues.region,
+    },
+  });
+
+  const kpiShipmentsQuery = useShipments();
   const vehiclesQuery = useAllVehicles();
   const driversQuery = useDrivers();
   const createMutation = useCreateShipment();
 
-  const shipments = shipmentsQuery.data ?? [];
+  const shipments = shipmentsPageQuery.data?.data ?? [];
+  const totalCount = shipmentsPageQuery.data?.meta.total ?? shipments.length;
+  const kpiPool = kpiShipmentsQuery.data ?? shipments;
 
   const countsByStatus = useMemo(() => {
-    const counts: Record<string, number> = { all: shipments.length };
-    for (const s of shipments) {
+    const counts: Record<string, number> = { all: kpiPool.length };
+    for (const s of kpiPool) {
       counts[s.status] = (counts[s.status] ?? 0) + 1;
     }
     return counts;
-  }, [shipments]);
-
-  const tabFiltered = useMemo(() => {
-    if (statusTab === 'all') return shipments;
-    return shipments.filter((s) => s.status === statusTab);
-  }, [shipments, statusTab]);
+  }, [kpiPool]);
 
   const filters: TableFilterConfig<Shipment>[] = useMemo(
     () => [
@@ -100,8 +129,6 @@ export function TransportationsPage() {
       {
         key: 'route',
         header: 'Corridor',
-        sortable: true,
-        sortValue: (s) => `${s.origin.city} ${s.destination.city}`,
         render: (s) => (
           <div>
             <p className="text-xs font-semibold text-ink">
@@ -122,8 +149,6 @@ export function TransportationsPage() {
       {
         key: 'vehiclePlate',
         header: 'Vehicle & Driver',
-        sortable: true,
-        sortValue: (s) => s.vehiclePlate ?? 'zzz',
         render: (s) =>
           s.vehiclePlate ? (
             <div>
@@ -161,8 +186,56 @@ export function TransportationsPage() {
           <span className="text-xs font-bold text-ink">{formatCurrency(s.revenueUsd)}</span>
         ),
       },
+      {
+        key: 'customerPortal',
+        header: 'Customer Link',
+        align: 'right',
+        render: (s) =>
+          s.trackingToken ? (
+            <div
+              className="inline-flex items-center justify-end gap-1"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <button
+                type="button"
+                onClick={() => {
+                  const url = `${window.location.origin}/track/${s.trackingToken}`;
+                  void navigator.clipboard?.writeText(url);
+                  setCopiedId(s.id);
+                  addToast({
+                    title: `Tracking link copied (${s.reference})`,
+                    description: 'Share this public link with the customer — no login needed.',
+                    variant: 'success',
+                  });
+                  window.setTimeout(() => setCopiedId((prev) => (prev === s.id ? null : prev)), 2000);
+                }}
+                title="Copy public tracking link"
+                aria-label={`Copy public tracking link for ${s.reference}`}
+                className="rounded-lg border border-border bg-card p-1.5 text-muted transition-colors hover:border-brand-400 hover:text-brand-600"
+              >
+                {copiedId === s.id ? (
+                  <Check className="h-3.5 w-3.5 text-lime-600" />
+                ) : (
+                  <Copy className="h-3.5 w-3.5" />
+                )}
+              </button>
+              <a
+                href={`/track/${s.trackingToken}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                title={`Open public tracking portal (${s.trackingViewCount ?? 0} views)`}
+                aria-label={`Open public tracking portal for ${s.reference}`}
+                className="rounded-lg border border-border bg-card p-1.5 text-muted transition-colors hover:border-brand-400 hover:text-brand-600"
+              >
+                <ExternalLink className="h-3.5 w-3.5" />
+              </a>
+            </div>
+          ) : (
+            <span className="text-[11px] text-muted">—</span>
+          ),
+      },
     ],
-    [],
+    [addToast, copiedId],
   );
 
   return (
@@ -173,7 +246,7 @@ export function TransportationsPage() {
             Transportations &amp; Shipments
           </h1>
           <p className="mt-1 text-sm text-muted">
-            End-to-end freight order execution across {shipments.length} European and US lanes.
+            End-to-end freight order execution across {countsByStatus.all ?? totalCount} European and US lanes.
           </p>
         </div>
 
@@ -235,7 +308,10 @@ export function TransportationsPage() {
               role="tab"
               type="button"
               aria-selected={active}
-              onClick={() => setStatusTab(tab.id)}
+              onClick={() => {
+                setStatusTab(tab.id);
+                setPage(1);
+              }}
               className={cn(
                 'haulora-pill text-xs px-3.5 py-1.5 whitespace-nowrap',
                 active ? 'haulora-pill-active' : 'haulora-pill-idle',
@@ -257,31 +333,36 @@ export function TransportationsPage() {
         })}
       </div>
 
-      {/* Shipments Table */}
+      {/* Server-Side Paginated / Filtered / Sorted Shipments Table */}
       <DataTable
-        data={tabFiltered}
+        data={shipments}
         columns={columns}
         getRowId={(s) => s.id}
+        manualMode
+        totalCount={totalCount}
+        currentPage={page}
+        onPageChange={setPage}
+        searchValue={search}
+        onSearchChange={setSearch}
+        filterValues={filterValues}
+        onFilterChange={setFilterValues}
+        sortState={sortState}
+        onSortChange={(next) => {
+          setSortState(next);
+          setPage(1);
+        }}
         searchPlaceholder="Search reference, customer, city, plate..."
-        searchPredicate={(s, q) =>
-          s.reference.toLowerCase().includes(q) ||
-          s.customer.toLowerCase().includes(q) ||
-          s.origin.city.toLowerCase().includes(q) ||
-          s.destination.city.toLowerCase().includes(q) ||
-          (s.vehiclePlate ?? '').toLowerCase().includes(q) ||
-          (s.driverName ?? '').toLowerCase().includes(q)
-        }
         filters={filters}
-        pageSize={12}
-        loading={shipmentsQuery.isLoading}
+        pageSize={pageSize}
+        loading={shipmentsPageQuery.isLoading}
         error={
-          shipmentsQuery.isError
-            ? shipmentsQuery.error instanceof Error
-              ? shipmentsQuery.error.message
+          shipmentsPageQuery.isError
+            ? shipmentsPageQuery.error instanceof Error
+              ? shipmentsPageQuery.error.message
               : 'Unable to load shipments.'
             : null
         }
-        onRetry={() => shipmentsQuery.refetch()}
+        onRetry={() => void shipmentsPageQuery.refetch()}
         onRowClick={(s) => navigate(`/transportations/${s.id}`)}
         toolbarExtra={
           <button

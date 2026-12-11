@@ -15,6 +15,7 @@ export type Permission =
   | 'dispatch:view'
   | 'dispatch:assign'
   | 'tracking:view'
+  | 'geofences:manage'
   | 'maintenance:view'
   | 'maintenance:write'
   | 'fuel:view'
@@ -58,6 +59,9 @@ export interface VehicleDocument {
   fileName: string;
   uploadedAt: string;
   expiresAt: string;
+  hasFile?: boolean;
+  fileUrl?: string | null;
+  downloadUrl?: string | null;
 }
 
 export interface VehicleTelemetry {
@@ -176,6 +180,9 @@ export interface ShipmentDocument {
   type: 'BOL' | 'POD' | 'Customs' | 'Invoice' | 'Packing List';
   uploadedAt: string;
   sizeKb: number;
+  hasFile?: boolean;
+  fileUrl?: string | null;
+  downloadUrl?: string | null;
 }
 
 export interface LocationPoint {
@@ -211,6 +218,11 @@ export interface Shipment {
   documents: ShipmentDocument[];
   podSignedBy: string | null;
   podSignedAt: string | null;
+  podSignatureUrl?: string | null;
+  podPhotoUrl?: string | null;
+  podNotes?: string | null;
+  trackingToken?: string | null;
+  trackingViewCount?: number;
   notes: string;
 }
 
@@ -307,6 +319,34 @@ export interface ServiceReminder {
   severity: 'ok' | 'due_soon' | 'overdue';
 }
 
+export interface MaintenanceSchedule {
+  id: string;
+  publicId?: string;
+  vehicleId: string;
+  vehiclePlate: string;
+  vehicleOdometerKm: number;
+  type: string;
+  intervalKm: number;
+  intervalDays: number;
+  lastDoneAt: string | null;
+  lastDoneOdometerKm: number;
+  nextDueAt: string | null;
+  nextDueKm: number;
+  remainingKm: number | null;
+  daysRemaining: number | null;
+  severity: 'ok' | 'due_soon' | 'overdue';
+}
+
+export interface MaintenanceCalendarEvent {
+  id: string;
+  source: 'work_order' | 'schedule';
+  title: string;
+  code: string | null;
+  vehiclePlate: string;
+  status: string;
+  date: string;
+}
+
 export interface FuelEntry {
   id: string;
   vehicleId: string;
@@ -364,6 +404,7 @@ export interface Depot {
 
 export interface NotificationRule {
   id: string;
+  ruleIds?: string[];
   name: string;
   event: string;
   channels: {
@@ -396,4 +437,213 @@ export interface PaginatedResponse<T> {
   total: number;
   page: number;
   pageSize: number;
+}
+
+export type ShipmentStopType = 'pickup' | 'waypoint' | 'customs' | 'rest' | 'delivery';
+export type ShipmentStopStatus =
+  | 'pending'
+  | 'approaching'
+  | 'arrived'
+  | 'completed'
+  | 'delayed'
+  | 'skipped';
+
+export interface ShipmentStop {
+  id: string;
+  publicId: string;
+  shipmentId?: string;
+  sequence: number;
+  type: ShipmentStopType;
+  locationId?: string | null;
+  name: string;
+  address: string | null;
+  city: string | null;
+  country: string | null;
+  lat: number | null;
+  lng: number | null;
+  status: ShipmentStopStatus;
+  plannedArrivalAt: string | null;
+  plannedDepartureAt: string | null;
+  actualArrivalAt: string | null;
+  actualDepartureAt: string | null;
+  notes: string | null;
+}
+
+export interface ShipmentTrackingLink {
+  id: string;
+  publicId: string;
+  shipmentId: string;
+  token: string;
+  shareUrl: string;
+  isActive: boolean;
+  isAccessible: boolean;
+  allowDocuments: boolean;
+  expiresAt: string | null;
+  revokedAt: string | null;
+  viewCount: number;
+  lastViewedAt: string | null;
+  createdAt: string | null;
+}
+
+export type ShipmentNotificationChannel = 'email' | 'sms' | 'webhook';
+export type ShipmentNotificationEvent = 'pickup' | 'delay' | 'delivery';
+
+export interface ShipmentNotificationSubscription {
+  id: string;
+  publicId: string;
+  shipmentId: string;
+  channel: ShipmentNotificationChannel;
+  recipient: string;
+  recipientName: string | null;
+  hasWebhookSecret: boolean;
+  events: ShipmentNotificationEvent[];
+  enabled: boolean;
+  createdAt: string | null;
+}
+
+export interface ShipmentNotificationLog {
+  id: string;
+  publicId: string;
+  shipmentId: string;
+  subscriptionId: string | null;
+  event: ShipmentNotificationEvent | 'test';
+  channel: ShipmentNotificationChannel;
+  recipient: string;
+  status: 'queued' | 'sent' | 'failed';
+  responseCode: number | null;
+  responseBody: string | null;
+  sentAt: string | null;
+  createdAt: string | null;
+}
+
+export interface ShipmentTrackingPortalOverview {
+  trackingLink: ShipmentTrackingLink | null;
+  stops: ShipmentStop[];
+  subscriptions: ShipmentNotificationSubscription[];
+  notificationLogs: ShipmentNotificationLog[];
+}
+
+export interface PublicTrackingDocument {
+  publicId: string;
+  name: string;
+  type: string;
+  sizeKb: number;
+  hasFile: boolean;
+  uploadedAt: string | null;
+  downloadUrl: string | null;
+}
+
+export interface PublicTrackingPayload {
+  token: string;
+  carrier: {
+    companyName: string;
+    distanceUnit: 'km' | 'mi';
+    weightUnit: 'kg' | 'lb';
+  };
+  shipment: {
+    reference: string;
+    customerName: string;
+    status: ShipmentStatus | 'cancelled';
+    progressPercent: number;
+    distanceKm: number;
+    remainingKm: number;
+    scheduledStart: string | null;
+    scheduledEnd: string | null;
+    actualStart: string | null;
+    actualEnd: string | null;
+    eta: string | null;
+    etaStatus: 'on_time' | 'delayed' | 'delivered' | 'scheduled';
+    origin: {
+      name: string;
+      address: string;
+      city: string;
+      country: string;
+      region: string;
+      lat: number;
+      lng: number;
+    } | null;
+    destination: {
+      name: string;
+      address: string;
+      city: string;
+      country: string;
+      region: string;
+      lat: number;
+      lng: number;
+    } | null;
+    vehicle: {
+      plate: string;
+      make: string;
+      model: string;
+      type: string;
+    } | null;
+    driverDisplayName: string | null;
+    totalWeightKg: number;
+    totalPallets: number;
+    freightUnitsCount: number;
+  };
+  liveLocation: {
+    lat: number;
+    lng: number;
+    speedKmh: number;
+    heading: number;
+    recordedAt: string | null;
+    isLive: boolean;
+  } | null;
+  routePoints: Array<{
+    lat: number;
+    lng: number;
+    recordedAt: string | null;
+  }>;
+  stops: Array<{
+    publicId: string;
+    sequence: number;
+    type: ShipmentStopType;
+    name: string;
+    address: string | null;
+    city: string | null;
+    country: string | null;
+    lat: number | null;
+    lng: number | null;
+    status: ShipmentStopStatus;
+    plannedArrivalAt: string | null;
+    plannedDepartureAt: string | null;
+    actualArrivalAt: string | null;
+    actualDepartureAt: string | null;
+    notes: string | null;
+  }>;
+  freightUnits: Array<{
+    reference: string;
+    description: string;
+    weightKg: number;
+    pallets: number;
+    fragile: boolean;
+    temperatureControlled: boolean;
+    priority: 'standard' | 'express' | 'critical';
+  }>;
+  timeline: Array<{
+    id: string | number;
+    event: string;
+    description: string;
+    status: string | null;
+    occurredAt: string | null;
+  }>;
+  documents: {
+    allowed: boolean;
+    bolPdfUrl: string | null;
+    podPdfUrl: string | null;
+    files: PublicTrackingDocument[];
+  };
+  proofOfDelivery: {
+    signedBy: string;
+    deliveredAt: string | null;
+    notes: string | null;
+    signatureUrl: string | null;
+    photoUrl: string | null;
+  } | null;
+  trackingLink: {
+    expiresAt: string | null;
+    allowDocuments: boolean;
+    refreshedAt: string;
+  };
 }

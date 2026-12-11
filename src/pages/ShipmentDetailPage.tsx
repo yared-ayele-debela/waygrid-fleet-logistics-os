@@ -1,16 +1,25 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
   ArrowLeft,
+  Camera,
   CheckCircle2,
   Clock,
+  Download,
+  ExternalLink,
+  Eye,
   FileCheck2,
   FileText,
+  Globe,
   MapPin,
   Package,
   Snowflake,
   Truck,
+  X,
 } from 'lucide-react';
+import { shipmentsApi } from '@/api/shipments';
+import { CustomerTrackingPortalCard } from '@/features/shipments/CustomerTrackingPortalCard';
+import { useShipmentTrackingPortal } from '@/features/tracking/publicPortalHooks';
 import {
   useAddShipmentDocument,
   useShipmentDetail,
@@ -23,12 +32,13 @@ import {
   FileUpload,
   KpiCard,
   MapView,
+  SignaturePad,
   SkeletonCard,
   SkeletonChart,
   StatusBadge,
   type UploadedFileItem,
 } from '@/components/shared';
-import type { ShipmentStatus } from '@/types';
+import type { ShipmentDocument, ShipmentStatus } from '@/types';
 import { useCan } from '@/hooks/useCan';
 import { useUIStore } from '@/stores/useUIStore';
 import {
@@ -47,6 +57,14 @@ const NEXT_STATUS_OPTIONS: ShipmentStatus[] = [
   'delayed',
 ];
 
+const SHIPMENT_DOC_TYPES: ShipmentDocument['type'][] = [
+  'BOL',
+  'Customs',
+  'Invoice',
+  'Packing List',
+  'POD',
+];
+
 export function ShipmentDetailPage() {
   const { id = '' } = useParams();
   const navigate = useNavigate();
@@ -54,26 +72,121 @@ export function ShipmentDetailPage() {
   const addToast = useUIStore((s) => s.addToast);
 
   const [signerName, setSignerName] = useState('Warehouse Dock Supervisor');
+  const [podNotes, setPodNotes] = useState('');
+  const [signatureFile, setSignatureFile] = useState<File | null>(null);
+  const [photoFile, setPhotoFile] = useState<File | null>(null);
+  const [photoPreviewUrl, setPhotoPreviewUrl] = useState<string | null>(null);
+  const [docType, setDocType] = useState<ShipmentDocument['type']>('BOL');
+  const [downloadingDocId, setDownloadingDocId] = useState<string | null>(null);
+  const photoInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!photoFile) {
+      setPhotoPreviewUrl(null);
+      return;
+    }
+    const url = URL.createObjectURL(photoFile);
+    setPhotoPreviewUrl(url);
+    return () => URL.revokeObjectURL(url);
+  }, [photoFile]);
 
   const query = useShipmentDetail(id);
+  const portalQuery = useShipmentTrackingPortal(id);
   const statusMutation = useUpdateShipmentStatus(id);
   const podMutation = useSignShipmentPod(id);
   const docMutation = useAddShipmentDocument(id);
 
+  const handlePhotoSelect = (file: File | undefined) => {
+    if (!file) return;
+    if (file.size > 10 * 1024 * 1024) {
+      addToast({
+        title: 'Photo too large',
+        description: 'Delivery photo must be 10 MB or smaller.',
+        variant: 'warning',
+      });
+      return;
+    }
+    setPhotoFile(file);
+  };
+
+  const handleCapturePod = () => {
+    if (!signerName.trim()) return;
+    podMutation.mutate(
+      {
+        signedBy: signerName.trim(),
+        signatureFile,
+        photoFile,
+        notes: podNotes.trim() || undefined,
+      },
+      {
+        onSuccess: (updated) => {
+          setSignatureFile(null);
+          setPhotoFile(null);
+          setPodNotes('');
+          addToast({
+            title: 'Proof of Delivery Recorded',
+            description: `${updated.reference} marked delivered & signed by ${updated.podSignedBy}.`,
+            variant: 'success',
+          });
+        },
+        onError: (err) => {
+          addToast({
+            title: 'Failed to record POD',
+            description: err instanceof Error ? err.message : 'Unable to submit proof of delivery.',
+            variant: 'error',
+          });
+        },
+      },
+    );
+  };
+
   const handleUploadDocuments = async (files: UploadedFileItem[]) => {
-    for (const f of files) {
-      await docMutation.mutateAsync({
-        name: f.name,
-        type: 'Customs',
-        uploadedAt: new Date().toISOString(),
-        sizeKb: f.sizeKb,
+    try {
+      for (const f of files) {
+        await docMutation.mutateAsync({
+          name: f.name,
+          type: docType,
+          uploadedAt: new Date().toISOString(),
+          sizeKb: f.sizeKb,
+          file: f.file,
+        });
+      }
+      addToast({
+        title: 'Document uploaded',
+        description: `${files.length} file${files.length === 1 ? '' : 's'} attached to shipment manifest.`,
+        variant: 'success',
+      });
+    } catch (err) {
+      addToast({
+        title: 'Document upload failed',
+        description: err instanceof Error ? err.message : 'Unable to attach shipment document.',
+        variant: 'error',
       });
     }
-    addToast({
-      title: 'Document uploaded',
-      description: 'Attached to shipment manifest.',
-      variant: 'success',
-    });
+  };
+
+  const handleDownloadShipmentDoc = async (
+    doc: ShipmentDocument,
+    inline: boolean,
+  ) => {
+    setDownloadingDocId(doc.id);
+    try {
+      await shipmentsApi.downloadDocument(id, doc.id, doc.name, {
+        inline,
+        fallbackUrl: doc.fileUrl,
+      });
+    } catch (err) {
+      addToast({
+        title: inline ? 'Preview unavailable' : 'Download failed',
+        description:
+          err instanceof Error
+            ? err.message
+            : 'Document file is not stored on the server yet.',
+        variant: 'warning',
+      });
+    } finally {
+      setDownloadingDocId(null);
+    }
   };
 
   if (query.isLoading) {
@@ -128,38 +241,53 @@ export function ShipmentDetailPage() {
           </p>
         </div>
 
-        {canWriteShipments && (
-          <div className="flex flex-wrap items-center gap-2">
-            <label htmlFor="shipment-status-select" className="text-xs font-medium text-muted">
-              Update Status:
-            </label>
-            <select
-              id="shipment-status-select"
-              value={shipment.status}
-              disabled={statusMutation.isPending}
-              onChange={(e) =>
-                statusMutation.mutate(
-                  { status: e.target.value as ShipmentStatus },
-                  {
-                    onSuccess: (updated) =>
-                      addToast({
-                        title: `Shipment ${updated.reference} updated`,
-                        description: `Status moved to ${updated.status.replace('_', ' ')}.`,
-                        variant: 'success',
-                      }),
-                  },
-                )
-              }
-              className="haulora-input w-auto rounded-full py-1.5 text-xs font-semibold"
+        <div className="flex flex-wrap items-center gap-2">
+          {portalQuery.data?.trackingLink?.isAccessible && (
+            <a
+              href={`/track/${portalQuery.data.trackingLink.token}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="haulora-btn-secondary px-3 py-1.5 text-xs"
             >
-              {NEXT_STATUS_OPTIONS.map((st) => (
-                <option key={st} value={st}>
-                  {st.replace('_', ' ').toUpperCase()}
-                </option>
-              ))}
-            </select>
-          </div>
-        )}
+              <Globe className="h-3.5 w-3.5 text-brand-600" />
+              Customer Portal
+              <ExternalLink className="h-3 w-3" />
+            </a>
+          )}
+
+          {canWriteShipments && (
+            <>
+              <label htmlFor="shipment-status-select" className="text-xs font-medium text-muted">
+                Update Status:
+              </label>
+              <select
+                id="shipment-status-select"
+                value={shipment.status}
+                disabled={statusMutation.isPending}
+                onChange={(e) =>
+                  statusMutation.mutate(
+                    { status: e.target.value as ShipmentStatus },
+                    {
+                      onSuccess: (updated) =>
+                        addToast({
+                          title: `Shipment ${updated.reference} updated`,
+                          description: `Status moved to ${updated.status.replace('_', ' ')}.`,
+                          variant: 'success',
+                        }),
+                    },
+                  )
+                }
+                className="haulora-input w-auto rounded-full py-1.5 text-xs font-semibold"
+              >
+                {NEXT_STATUS_OPTIONS.map((st) => (
+                  <option key={st} value={st}>
+                    {st.replace('_', ' ').toUpperCase()}
+                  </option>
+                ))}
+              </select>
+            </>
+          )}
+        </div>
       </div>
 
       {/* KPI Strip */}
@@ -269,10 +397,13 @@ export function ShipmentDetailPage() {
         </div>
       </div>
 
+      {/* Public Customer Tracking Portal, Stops & Automated Notifications */}
+      <CustomerTrackingPortalCard shipmentId={id} canManage={canWriteShipments} />
+
       {/* Freight Units + POD + Documents */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         {/* Freight Units */}
-        <div className="haulora-card p-5 lg:col-span-5">
+        <div className="haulora-card p-5 lg:col-span-4">
           <h2 className="mb-3 text-base font-semibold text-ink">
             Freight Units Manifest ({shipment.freightUnits.length})
           </h2>
@@ -316,7 +447,7 @@ export function ShipmentDetailPage() {
         </div>
 
         {/* Proof of Delivery */}
-        <div className="haulora-card p-5 lg:col-span-3 flex flex-col justify-between">
+        <div className="haulora-card p-5 lg:col-span-4 flex flex-col justify-between">
           <div>
             <div className="flex items-center gap-2">
               <FileCheck2 className="h-5 w-5 text-lime-600" />
@@ -324,18 +455,70 @@ export function ShipmentDetailPage() {
             </div>
 
             {shipment.podSignedBy ? (
-              <div className="mt-4 rounded-2xl border border-lime-300 bg-lime-50/70 p-4 dark:border-lime-900 dark:bg-lime-950/30 space-y-2">
+              <div className="mt-4 rounded-2xl border border-lime-300 bg-lime-50/70 p-4 dark:border-lime-900 dark:bg-lime-950/30 space-y-3">
                 <div className="flex items-center gap-2 text-lime-800 dark:text-lime-300">
                   <CheckCircle2 className="h-4 w-4" />
                   <span className="text-xs font-bold uppercase tracking-wider">
                     Verified e-POD
                   </span>
                 </div>
-                <p className="text-sm font-semibold text-ink">{shipment.podSignedBy}</p>
-                {shipment.podSignedAt && (
-                  <p className="text-xs text-muted">
-                    Signed {formatDateTime(shipment.podSignedAt)}
-                  </p>
+                <div>
+                  <p className="text-sm font-semibold text-ink">{shipment.podSignedBy}</p>
+                  {shipment.podSignedAt && (
+                    <p className="text-xs text-muted">
+                      Signed {formatDateTime(shipment.podSignedAt)}
+                    </p>
+                  )}
+                  {shipment.podNotes && (
+                    <p className="mt-1 text-xs text-muted">{shipment.podNotes}</p>
+                  )}
+                </div>
+
+                {shipment.podSignatureUrl && (
+                  <div className="space-y-1">
+                    <p className="text-[11px] font-semibold text-muted">Captured Signature</p>
+                    <a
+                      href={shipment.podSignatureUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="block overflow-hidden rounded-xl border border-border bg-white p-2 transition-opacity hover:opacity-90"
+                    >
+                      <img
+                        src={shipment.podSignatureUrl}
+                        alt={`Signature by ${shipment.podSignedBy}`}
+                        className="max-h-24 w-full object-contain"
+                      />
+                    </a>
+                  </div>
+                )}
+
+                {shipment.podPhotoUrl && (
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between">
+                      <p className="text-[11px] font-semibold text-muted">Delivery Photo</p>
+                      <a
+                        href={shipment.podPhotoUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-brand-600 hover:underline"
+                      >
+                        View full
+                        <ExternalLink className="h-3 w-3" />
+                      </a>
+                    </div>
+                    <a
+                      href={shipment.podPhotoUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="block overflow-hidden rounded-xl border border-border bg-subtle"
+                    >
+                      <img
+                        src={shipment.podPhotoUrl}
+                        alt={`Delivery photo for ${shipment.reference}`}
+                        className="max-h-36 w-full object-cover"
+                      />
+                    </a>
+                  </div>
                 )}
               </div>
             ) : (
@@ -350,22 +533,80 @@ export function ShipmentDetailPage() {
                       <input
                         value={signerName}
                         onChange={(e) => setSignerName(e.target.value)}
+                        disabled={podMutation.isPending}
                         className="haulora-input mt-1"
                       />
                     </label>
+
+                    <SignaturePad
+                      onChange={setSignatureFile}
+                      disabled={podMutation.isPending}
+                    />
+
+                    <div className="space-y-1.5">
+                      <span className="block text-xs font-medium text-ink">
+                        Delivery Photo <span className="text-muted font-normal">(optional)</span>
+                      </span>
+                      <input
+                        ref={photoInputRef}
+                        type="file"
+                        accept="image/png,image/jpeg"
+                        disabled={podMutation.isPending}
+                        onChange={(e) => {
+                          handlePhotoSelect(e.target.files?.[0]);
+                          e.target.value = '';
+                        }}
+                        className="sr-only"
+                        aria-label="Upload delivery photo"
+                      />
+
+                      {photoPreviewUrl && photoFile ? (
+                        <div className="relative overflow-hidden rounded-xl border border-border bg-subtle">
+                          <img
+                            src={photoPreviewUrl}
+                            alt="Selected delivery proof"
+                            className="max-h-32 w-full object-cover"
+                          />
+                          <div className="flex items-center justify-between bg-card/95 px-2.5 py-1.5 text-[11px]">
+                            <span className="truncate font-medium text-ink">{photoFile.name}</span>
+                            <button
+                              type="button"
+                              onClick={() => setPhotoFile(null)}
+                              aria-label="Remove delivery photo"
+                              className="rounded p-0.5 text-muted hover:text-rose-600"
+                            >
+                              <X className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={podMutation.isPending}
+                          onClick={() => photoInputRef.current?.click()}
+                          className="flex w-full items-center justify-center gap-2 rounded-xl border border-dashed border-border bg-subtle/50 px-3 py-2.5 text-xs font-semibold text-muted transition-colors hover:border-brand-400 hover:text-brand-600"
+                        >
+                          <Camera className="h-4 w-4" />
+                          Attach Delivery Photo (JPG / PNG)
+                        </button>
+                      )}
+                    </div>
+
+                    <label className="block text-xs font-medium text-ink">
+                      Delivery Notes <span className="text-muted font-normal">(optional)</span>
+                      <input
+                        value={podNotes}
+                        onChange={(e) => setPodNotes(e.target.value)}
+                        placeholder="Dock bay, seal condition, remarks..."
+                        disabled={podMutation.isPending}
+                        className="haulora-input mt-1"
+                      />
+                    </label>
+
                     <button
                       type="button"
                       disabled={podMutation.isPending || !signerName.trim()}
-                      onClick={() =>
-                        podMutation.mutate(signerName.trim(), {
-                          onSuccess: (updated) =>
-                            addToast({
-                              title: 'Proof of Delivery Recorded',
-                              description: `${updated.reference} marked delivered & signed by ${updated.podSignedBy}.`,
-                              variant: 'success',
-                            }),
-                        })
-                      }
+                      onClick={handleCapturePod}
                       className="haulora-btn-lime w-full"
                     >
                       {podMutation.isPending ? 'Recording...' : 'Capture Digital POD'}
@@ -401,17 +642,62 @@ export function ShipmentDetailPage() {
                     </p>
                   </div>
                 </div>
-                <StatusBadge label={doc.type} variant="neutral" dot={false} />
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <StatusBadge label={doc.type} variant="neutral" dot={false} />
+                  {(doc.hasFile || doc.downloadUrl) && (
+                    <>
+                      <button
+                        type="button"
+                        disabled={downloadingDocId === doc.id}
+                        onClick={() => void handleDownloadShipmentDoc(doc, true)}
+                        title={`Preview ${doc.name}`}
+                        aria-label={`Preview ${doc.name}`}
+                        className="rounded-lg border border-border p-1 text-muted transition-colors hover:border-brand-400 hover:text-brand-600 disabled:opacity-50"
+                      >
+                        <Eye className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={downloadingDocId === doc.id}
+                        onClick={() => void handleDownloadShipmentDoc(doc, false)}
+                        title={`Download ${doc.name}`}
+                        aria-label={`Download ${doc.name}`}
+                        className="rounded-lg border border-border p-1 text-muted transition-colors hover:border-brand-400 hover:text-brand-600 disabled:opacity-50"
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                      </button>
+                    </>
+                  )}
+                </div>
               </li>
             ))}
           </ul>
 
           {canWriteShipments && (
-            <FileUpload
-              files={[]}
-              onAddFiles={(files) => void handleUploadDocuments(files)}
-              label="Attach BOL / Customs PDF"
-            />
+            <div className="space-y-3">
+              <label className="block text-xs font-medium text-ink">
+                Document Type
+                <select
+                  value={docType}
+                  onChange={(e) => setDocType(e.target.value as ShipmentDocument['type'])}
+                  disabled={docMutation.isPending}
+                  className="haulora-input mt-1 text-xs"
+                >
+                  {SHIPMENT_DOC_TYPES.map((type) => (
+                    <option key={type} value={type}>
+                      {type}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <FileUpload
+                files={[]}
+                disabled={docMutation.isPending}
+                onAddFiles={(files) => void handleUploadDocuments(files)}
+                label={docMutation.isPending ? 'Uploading file...' : 'Attach BOL / Customs PDF'}
+              />
+            </div>
           )}
         </div>
       </div>

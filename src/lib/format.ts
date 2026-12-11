@@ -54,3 +54,16 @@ export function daysUntil(isoDate: string): number {
   const now = Date.now();
   return Math.ceil((target - now) / (1000 * 60 * 60 * 24));
 }
+
+export function formatRelativeTime(isoDate: string): string {
+  const timestamp = new Date(isoDate).getTime();
+  if (Number.isNaN(timestamp)) return isoDate;
+  const diffSec = Math.round((Date.now() - timestamp) / 1000);
+  if (diffSec < 45) return 'just now';
+  const diffMin = Math.round(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}m ago`;
+  const diffHr = Math.round(diffMin / 60);
+  if (diffHr < 24) return `${diffHr}h ago`;
+  const diffDay = Math.round(diffHr / 24);
+  return `${diffDay}d ago`;
+}

@@ -45,6 +45,9 @@ export interface ApiVehicleDocument {
   type: string;
   name: string;
   filePath: string;
+  hasFile?: boolean;
+  fileUrl?: string | null;
+  downloadUrl?: string | null;
   expiresAt: string;
   daysUntilExpiry: number | null;
   expiryState: 'expired' | 'expiring_soon' | 'valid' | 'unknown';
@@ -163,7 +166,9 @@ export interface ApiProofOfDelivery {
   shipmentId: number;
   signedBy: string;
   signaturePath: string | null;
+  signatureUrl?: string | null;
   photoPath: string | null;
+  photoUrl?: string | null;
   notes: string | null;
   deliveredAt: string;
 }
@@ -191,10 +196,26 @@ export interface ApiShipment {
     publicId?: string;
     name: string;
     type: string;
+    filePath?: string | null;
+    hasFile?: boolean;
+    fileUrl?: string | null;
+    downloadUrl?: string | null;
     sizeKb: number;
     uploadedAt: string;
   }>;
   proofOfDelivery?: ApiProofOfDelivery | null;
+  trackingLink?: {
+    id: number;
+    publicId: string;
+    token: string;
+    shareUrl: string;
+    isActive: boolean;
+    isAccessible: boolean;
+    allowDocuments: boolean;
+    viewCount: number;
+    lastViewedAt: string | null;
+    expiresAt: string | null;
+  } | null;
   scheduledStart: string | null;
   scheduledEnd: string | null;
   actualStart: string | null;

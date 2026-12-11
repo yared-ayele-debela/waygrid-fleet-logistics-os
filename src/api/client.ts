@@ -145,10 +145,46 @@ export const apiClient = axios.create({
   },
 });
 
+export const publicApiClient = axios.create({
+  baseURL: API_BASE_URL,
+  timeout: 15_000,
+  headers: {
+    Accept: 'application/json',
+    'Content-Type': 'application/json',
+  },
+});
+
+publicApiClient.interceptors.response.use(
+  (response) => response,
+  (error: AxiosError<{ message?: string; code?: string; errors?: LaravelValidationErrors }>) => {
+    if (!error.response) {
+      return Promise.reject(
+        new ApiError(
+          'Unable to connect to tracking server. Please verify your connection and retry.',
+          0,
+          'NETWORK_ERROR',
+        ),
+      );
+    }
+    const { status, data } = error.response;
+    return Promise.reject(
+      new ApiError(
+        data?.message ?? error.message ?? 'Unable to load tracking information.',
+        status,
+        data?.code ?? `HTTP_${status}`,
+        data?.errors ?? {},
+      ),
+    );
+  },
+);
+
 apiClient.interceptors.request.use((config: InternalAxiosRequestConfig) => {
   const token = authCallbacks.getToken();
   if (token) {
     config.headers.set('Authorization', `Bearer ${token}`);
+  }
+  if (config.data instanceof FormData) {
+    config.headers.delete('Content-Type');
   }
   return config;
 });
@@ -190,7 +226,10 @@ apiClient.interceptors.response.use(
         if (
           typeof window !== 'undefined' &&
           !window.location.pathname.startsWith('/login') &&
-          !window.location.pathname.startsWith('/forgot-password')
+          !window.location.pathname.startsWith('/forgot-password') &&
+          !window.location.pathname.startsWith('/reset-password') &&
+          window.location.pathname !== '/track' &&
+          !window.location.pathname.startsWith('/track/')
         ) {
           window.location.assign('/login');
         }

@@ -19,6 +19,9 @@ import { ReportsPage } from '@/pages/ReportsPage';
 import { SettingsPage } from '@/pages/SettingsPage';
 import { LoginPage } from '@/pages/LoginPage';
 import { ForgotPasswordPage } from '@/pages/ForgotPasswordPage';
+import { ResetPasswordPage } from '@/pages/ResetPasswordPage';
+import { PublicTrackingPage } from '@/pages/PublicTrackingPage';
+import { PublicTrackLookupPage } from '@/pages/PublicTrackLookupPage';
 
 export function AppRouter() {
   return (
@@ -27,9 +30,14 @@ export function AppRouter() {
         {/* Public Marketing Landing Page */}
         <Route path="/" element={<LandingPage />} />
 
+        {/* Public Customer Tracking Portal (no login required) */}
+        <Route path="/track" element={<PublicTrackLookupPage />} />
+        <Route path="/track/:token" element={<PublicTrackingPage />} />
+
         {/* Public Auth Routes */}
         <Route path="/login" element={<LoginPage />} />
         <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+        <Route path="/reset-password" element={<ResetPasswordPage />} />
 
         {/* Authenticated Application Workspace (/app) + Legacy Deep-Link Aliases */}
         <Route
@@ -94,6 +102,10 @@ export function AppRouter() {
                 <ShipmentDetailPage />
               </ProtectedRoute>
             }
+          />
+          <Route
+            path="/app/customer-portals"
+            element={<Navigate to="/app/tracking?tab=portals" replace />}
           />
           <Route
             path="/app/trucks"
@@ -208,6 +220,10 @@ export function AppRouter() {
                 <ShipmentDetailPage />
               </ProtectedRoute>
             }
+          />
+          <Route
+            path="/customer-portals"
+            element={<Navigate to="/tracking?tab=portals" replace />}
           />
           <Route
             path="/trucks"

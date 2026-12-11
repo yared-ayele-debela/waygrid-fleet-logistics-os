@@ -60,6 +60,12 @@ export function Navbar({ onOpenDemo }: NavbarProps) {
               {item.label}
             </a>
           ))}
+          <Link
+            to="/track"
+            className="rounded-full px-4 py-1.5 text-sm font-semibold text-brand-700 transition-colors hover:bg-brand-50 dark:text-brand-300 dark:hover:bg-brand-950/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-600"
+          >
+            Track Shipment
+          </Link>
         </nav>
 
         {/* Right Actions */}
@@ -125,6 +131,13 @@ export function Navbar({ onOpenDemo }: NavbarProps) {
                 {item.label}
               </a>
             ))}
+            <Link
+              to="/track"
+              onClick={() => setMobileOpen(false)}
+              className="rounded-xl px-3.5 py-2.5 text-sm font-semibold text-brand-700 hover:bg-brand-50 dark:text-brand-300 dark:hover:bg-brand-950/40"
+            >
+              Track Shipment
+            </Link>
           </nav>
 
           <div className="mt-4 flex flex-col gap-2 border-t border-border pt-4">

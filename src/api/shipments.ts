@@ -8,9 +8,21 @@ import {
   USE_MOCKS,
   type LaravelEnvelope,
   type ListQueryParams,
+  type PaginatedResult,
 } from './client';
 import { ApiError } from './errors';
 import { mockDb } from './mockDb';
+
+export interface ShipmentDocumentUploadInput extends Omit<ShipmentDocument, 'id'> {
+  file?: File;
+}
+
+export interface SignPodInput {
+  signedBy: string;
+  signatureFile?: File | null;
+  photoFile?: File | null;
+  notes?: string;
+}
 
 export interface CreateShipmentInput {
   customer: string;
@@ -109,6 +121,9 @@ export function mapApiShipment(
           : 'Customs') as ShipmentDocument['type'],
         uploadedAt: d.uploadedAt,
         sizeKb: d.sizeKb,
+        hasFile: Boolean(d.hasFile),
+        fileUrl: d.fileUrl ?? null,
+        downloadUrl: d.downloadUrl ?? null,
       })),
       ...(raw.proofOfDelivery
         ? [
@@ -118,26 +133,134 @@ export function mapApiShipment(
               type: 'POD' as const,
               uploadedAt: raw.proofOfDelivery.deliveredAt,
               sizeKb: 260,
+              hasFile: false,
+              fileUrl: raw.proofOfDelivery.signatureUrl ?? null,
+              downloadUrl: null,
             },
           ]
         : []),
     ],
     podSignedBy: raw.proofOfDelivery?.signedBy ?? null,
     podSignedAt: raw.proofOfDelivery?.deliveredAt ?? null,
+    podSignatureUrl: raw.proofOfDelivery?.signatureUrl ?? null,
+    podPhotoUrl: raw.proofOfDelivery?.photoUrl ?? null,
+    podNotes: raw.proofOfDelivery?.notes ?? null,
+    trackingToken: raw.trackingLink?.isAccessible ? raw.trackingLink.token : null,
+    trackingViewCount: raw.trackingLink?.viewCount ?? 0,
     notes: raw.notes ?? '',
   };
 }
 
+function mapShipmentSortKeyToLaravel(sort?: string): string | undefined {
+  if (!sort) return undefined;
+  const desc = sort.startsWith('-');
+  const raw = sort.replace(/^[-+]/, '');
+  const map: Record<string, string> = {
+    reference: 'reference',
+    status: 'status',
+    weightKg: 'freight_units_sum_weight_kg',
+    estimatedArrival: 'scheduled_end',
+    revenueUsd: 'revenue',
+    distanceKm: 'distance_km',
+  };
+  const col = map[raw] ?? raw;
+  return desc ? `-${col}` : col;
+}
+
 export const shipmentsApi = {
-  /** GET /api/v1/shipments?filter[status]=&sort=&page=&q= */
-  listShipments: async (params: ListQueryParams = {}): Promise<Shipment[]> => {
+  /** GET /api/v1/shipments?filter[status]=&filter[region]=&sort=&page=&per_page=&q= */
+  listPaginated: async (params: ListQueryParams = {}): Promise<PaginatedResult<Shipment>> => {
     if (USE_MOCKS) {
-      return mockRequest(() => mockDb.shipments);
+      return mockRequest(() => {
+        const q = (params.q ?? '').trim().toLowerCase();
+        const statusFilter = params.filter?.status;
+        const regionFilter = params.filter?.region;
+
+        let items = mockDb.shipments.filter((s) => {
+          if (statusFilter && statusFilter !== 'all' && s.status !== statusFilter) return false;
+          if (regionFilter && regionFilter !== 'all' && s.region !== regionFilter) return false;
+          if (q) {
+            const hay = `${s.reference} ${s.customer} ${s.origin.city} ${s.destination.city} ${s.vehiclePlate ?? ''} ${s.driverName ?? ''}`.toLowerCase();
+            if (!hay.includes(q)) return false;
+          }
+          return true;
+        });
+
+        if (params.sort) {
+          const desc = params.sort.startsWith('-');
+          const key = params.sort.replace(/^[-+]/, '') as keyof Shipment;
+          items = [...items].sort((a, b) => {
+            const av = a[key] ?? '';
+            const bv = b[key] ?? '';
+            const cmp =
+              typeof av === 'number' && typeof bv === 'number'
+                ? av - bv
+                : String(av).localeCompare(String(bv), undefined, { numeric: true });
+            return desc ? -cmp : cmp;
+          });
+        }
+
+        const page = params.page ?? 1;
+        const perPage = params.perPage ?? 12;
+        const total = items.length;
+        const lastPage = Math.max(1, Math.ceil(total / perPage));
+        const start = (page - 1) * perPage;
+        const pageItems = items.slice(start, start + perPage);
+
+        return {
+          data: pageItems,
+          meta: {
+            currentPage: page,
+            lastPage,
+            perPage,
+            total,
+            from: total === 0 ? null : start + 1,
+            to: total === 0 ? null : Math.min(start + perPage, total),
+          },
+          links: { first: null, last: null, prev: null, next: null },
+        };
+      });
     }
 
-    const query = buildQueryParams({ perPage: 100, ...params });
+    const query = buildQueryParams({
+      ...params,
+      sort: mapShipmentSortKeyToLaravel(params.sort),
+    });
+
     const res = await apiClient.get<LaravelEnvelope<unknown[]>>('/shipments', { params: query });
-    return toCamelCaseDeep<ApiShipment[]>(res.data.data ?? []).map((s) => mapApiShipment(s));
+    const rawItems = toCamelCaseDeep<ApiShipment[]>(res.data.data ?? []);
+    const meta = toCamelCaseDeep<{
+      currentPage?: number;
+      lastPage?: number;
+      perPage?: number;
+      total?: number;
+      from?: number | null;
+      to?: number | null;
+    }>(res.data.meta ?? {});
+
+    return {
+      data: rawItems.map((s) => mapApiShipment(s)),
+      meta: {
+        currentPage: meta.currentPage ?? params.page ?? 1,
+        lastPage: meta.lastPage ?? 1,
+        perPage: meta.perPage ?? params.perPage ?? 12,
+        total: meta.total ?? rawItems.length,
+        from: meta.from ?? null,
+        to: meta.to ?? null,
+      },
+      links: {
+        first: res.data.links?.first ?? null,
+        last: res.data.links?.last ?? null,
+        prev: res.data.links?.prev ?? null,
+        next: res.data.links?.next ?? null,
+      },
+    };
+  },
+
+  /** GET /api/v1/shipments?filter[status]=&sort=&page=&q= */
+  listShipments: async (params: ListQueryParams = {}): Promise<Shipment[]> => {
+    const result = await shipmentsApi.listPaginated({ page: 1, perPage: 100, ...params });
+    return result.data;
   },
 
   /** GET /api/v1/shipments/:id + /timeline */
@@ -308,53 +431,93 @@ export const shipmentsApi = {
     return mapApiShipment(toCamelCaseDeep<ApiShipment>(res.data.data));
   },
 
-  /** POST /api/v1/shipments/:id/proof-of-delivery */
-  signPod: async (id: string, signedBy: string): Promise<Shipment> => {
+  /** POST /api/v1/shipments/:id/proof-of-delivery (multipart/form-data with signature + photo) */
+  signPod: async (id: string, input: SignPodInput | string): Promise<Shipment> => {
+    const payload: SignPodInput =
+      typeof input === 'string' ? { signedBy: input } : input;
+
     if (USE_MOCKS) {
       return mockRequest(() => {
         const shipment = mockDb.shipments.find((s) => s.id === id);
         if (!shipment) throw new ApiError(`Shipment "${id}" not found.`, 404, 'NOT_FOUND');
-        shipment.podSignedBy = signedBy;
+        shipment.podSignedBy = payload.signedBy;
         shipment.podSignedAt = new Date().toISOString();
+        shipment.podSignatureUrl = payload.signatureFile
+          ? URL.createObjectURL(payload.signatureFile)
+          : null;
+        shipment.podPhotoUrl = payload.photoFile
+          ? URL.createObjectURL(payload.photoFile)
+          : null;
+        shipment.podNotes = payload.notes ?? null;
         shipment.status = 'delivered';
         shipment.progressPct = 100;
         return shipment;
       });
     }
 
-    await apiClient.post(`/shipments/${id}/proof-of-delivery`, {
-      signed_by: signedBy,
-      delivered_at: new Date().toISOString(),
-    });
+    const formData = new FormData();
+    formData.append('signed_by', payload.signedBy);
+    formData.append('delivered_at', new Date().toISOString());
+    if (payload.notes?.trim()) {
+      formData.append('notes', payload.notes.trim());
+    }
+    if (payload.signatureFile) {
+      formData.append('signature', payload.signatureFile, payload.signatureFile.name);
+    }
+    if (payload.photoFile) {
+      formData.append('photo', payload.photoFile, payload.photoFile.name);
+    }
+
+    await apiClient.post(`/shipments/${id}/proof-of-delivery`, formData);
     return shipmentsApi.getShipmentById(id);
   },
 
-  /** POST /api/v1/shipments/:id/documents */
+  /** POST /api/v1/shipments/:id/documents (multipart/form-data when File provided) */
   addDocument: async (
     id: string,
-    doc: Omit<ShipmentDocument, 'id'>,
+    doc: ShipmentDocumentUploadInput,
   ): Promise<ShipmentDocument> => {
     if (USE_MOCKS) {
       return mockRequest(() => {
         const shipment = mockDb.shipments.find((s) => s.id === id);
         if (!shipment) throw new ApiError(`Shipment "${id}" not found.`, 404, 'NOT_FOUND');
-        const created: ShipmentDocument = { ...doc, id: `sdoc-${Date.now().toString(36)}` };
+        const objectUrl = doc.file ? URL.createObjectURL(doc.file) : null;
+        const created: ShipmentDocument = {
+          id: `sdoc-${Date.now().toString(36)}`,
+          name: doc.name,
+          type: doc.type,
+          uploadedAt: doc.uploadedAt,
+          sizeKb: doc.sizeKb,
+          hasFile: Boolean(doc.file),
+          fileUrl: objectUrl,
+          downloadUrl: objectUrl,
+        };
         shipment.documents.unshift(created);
         return created;
       });
     }
 
-    const res = await apiClient.post<LaravelEnvelope<unknown>>(`/shipments/${id}/documents`, {
-      name: doc.name,
-      type: doc.type,
-      size_kb: doc.sizeKb,
-    });
+    const formData = new FormData();
+    formData.append('name', doc.name);
+    formData.append('type', doc.type);
+    formData.append('size_kb', String(doc.sizeKb));
+    if (doc.file) {
+      formData.append('file', doc.file, doc.file.name);
+    }
+
+    const res = await apiClient.post<LaravelEnvelope<unknown>>(
+      `/shipments/${id}/documents`,
+      formData,
+    );
     const created = toCamelCaseDeep<{
       id: number;
       name: string;
       type: string;
       sizeKb: number;
       uploadedAt: string;
+      hasFile?: boolean;
+      fileUrl?: string | null;
+      downloadUrl?: string | null;
     }>(res.data.data);
 
     return {
@@ -365,6 +528,57 @@ export const shipmentsApi = {
         : 'Customs') as ShipmentDocument['type'],
       uploadedAt: created.uploadedAt,
       sizeKb: created.sizeKb,
+      hasFile: Boolean(created.hasFile),
+      fileUrl: created.fileUrl ?? null,
+      downloadUrl: created.downloadUrl ?? null,
     };
+  },
+
+  /** GET /api/v1/shipments/:id/documents/:documentId/download */
+  downloadDocument: async (
+    shipmentId: string,
+    documentId: string,
+    fileName: string,
+    options: { inline?: boolean; fallbackUrl?: string | null } = {},
+  ): Promise<void> => {
+    if (USE_MOCKS) {
+      if (!options.fallbackUrl) {
+        throw new ApiError('No stored file is attached to this document.', 404, 'FILE_NOT_FOUND');
+      }
+      if (options.inline) {
+        window.open(options.fallbackUrl, '_blank', 'noopener,noreferrer');
+        return;
+      }
+      const link = document.createElement('a');
+      link.href = options.fallbackUrl;
+      link.download = fileName;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      return;
+    }
+
+    const res = await apiClient.get<Blob>(
+      `/shipments/${shipmentId}/documents/${documentId}/download`,
+      {
+        params: options.inline ? { inline: 1 } : undefined,
+        responseType: 'blob',
+      },
+    );
+
+    const blobUrl = URL.createObjectURL(res.data);
+    if (options.inline) {
+      window.open(blobUrl, '_blank', 'noopener,noreferrer');
+      window.setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
+      return;
+    }
+
+    const link = document.createElement('a');
+    link.href = blobUrl;
+    link.download = fileName;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(blobUrl), 10_000);
   },
 };
