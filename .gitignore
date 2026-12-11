@@ -36,6 +36,18 @@ backend/storage/*.key
 backend/storage/pail/
 backend/storage/logs/*
 !backend/storage/logs/.gitignore
+backend/storage/app/private/*
+!backend/storage/app/private/.gitignore
+backend/storage/app/public/*
+!backend/storage/app/public/.gitignore
+backend/storage/framework/cache/*
+!backend/storage/framework/cache/.gitignore
+backend/storage/framework/sessions/*
+!backend/storage/framework/sessions/.gitignore
+backend/storage/framework/testing/*
+!backend/storage/framework/testing/.gitignore
+backend/storage/framework/views/*
+!backend/storage/framework/views/.gitignore
 backend/bootstrap/cache/*
 !backend/bootstrap/cache/.gitignore
 
