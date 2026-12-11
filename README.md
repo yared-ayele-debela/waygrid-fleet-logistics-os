@@ -60,6 +60,70 @@ The backend exposes versioned REST resources under `/api/v1`, validates requests
 | Reports | Utilization, on-time rate, cost breakdown, driver ranking (EU/US filterable) and CSV/PDF exports |
 | Settings | Company profile, depots, users/roles, per-channel notification rules and integrations |
 
+## Screenshots
+
+### Product landing page
+
+![Waygrid landing page](docs/screenshots/landing.png)
+
+### Dashboard
+
+![Fleet operations dashboard](docs/screenshots/dashboard.png)
+
+### Fleet and vehicles
+
+<table>
+  <tr>
+    <td align="center"><strong>Fleet directory</strong></td>
+    <td align="center"><strong>Vehicle detail</strong></td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/fleet.png" alt="Fleet directory"></td>
+    <td><img src="docs/screenshots/vehicle-detail.png" alt="Vehicle detail"></td>
+  </tr>
+</table>
+
+### Drivers and transportations
+
+<table>
+  <tr>
+    <td align="center"><strong>Drivers</strong></td>
+    <td align="center"><strong>Transportations</strong></td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/drivers.png" alt="Drivers directory"></td>
+    <td><img src="docs/screenshots/transportations.png" alt="Transportations and shipments"></td>
+  </tr>
+</table>
+
+### Load planning and tracking
+
+<table>
+  <tr>
+    <td align="center"><strong>Trucks management</strong></td>
+    <td align="center"><strong>Live tracking</strong></td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/trucks-management.png" alt="Truck bay load planning"></td>
+    <td><img src="docs/screenshots/live-tracking.png" alt="Live fleet tracking"></td>
+  </tr>
+</table>
+
+### Shipment, fuel and analytics
+
+<table>
+  <tr>
+    <td align="center"><strong>Shipment detail</strong></td>
+    <td align="center"><strong>Fuel</strong></td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/shipment-detail.png" alt="Shipment detail"></td>
+    <td><img src="docs/screenshots/fuel.png" alt="Fuel management"></td>
+  </tr>
+</table>
+
+![Reports and analytics](docs/screenshots/reports.png)
+
 ## Architecture
 
 ### Frontend request flow
