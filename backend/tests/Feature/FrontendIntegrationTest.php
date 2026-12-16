@@ -8,6 +8,7 @@ use App\Models\MaintenanceSchedule;
 use App\Models\User;
 use App\Models\Vehicle;
 use Database\Seeders\RolePermissionSeeder;
+use Illuminate\Support\Facades\Broadcast;
 use Laravel\Sanctum\Sanctum;
 
 beforeEach(function (): void {
@@ -214,4 +215,53 @@ it('accepts public marketing demo and newsletter leads on POST /api/v1/leads', f
         'email' => 'not-an-email',
     ])->assertStatus(422)
         ->assertJsonValidationErrors(['name', 'email']);
+});
+
+it('authorizes private Reverb channels on POST /broadcasting/auth via Sanctum Bearer token', function (): void {
+    config()->set('broadcasting.default', 'reverb');
+    config()->set('broadcasting.connections.reverb.key', 'haulora-reverb-key');
+    config()->set('broadcasting.connections.reverb.secret', 'haulora-reverb-secret');
+    config()->set('broadcasting.connections.reverb.app_id', 'haulora-app');
+    Broadcast::purge();
+    require base_path('routes/channels.php');
+
+    $dispatcher = User::factory()->withRole(UserRole::Dispatcher)->create();
+    $dispatcherToken = $dispatcher->createToken('vite-spa')->plainTextToken;
+
+    $this->withHeaders([
+        'Origin' => 'http://localhost:5173',
+        'Authorization' => 'Bearer '.$dispatcherToken,
+    ])->postJson('/broadcasting/auth', [
+        'socket_id' => '1234.5678',
+        'channel_name' => 'private-fleet.tracking',
+    ])->assertOk()
+        ->assertJsonStructure(['auth']);
+
+    $this->withHeaders([
+        'Authorization' => 'Bearer '.$dispatcherToken,
+    ])->postJson('/broadcasting/auth', [
+        'socket_id' => '1234.5678',
+        'channel_name' => 'private-dispatch.board',
+    ])->assertOk()
+        ->assertJsonStructure(['auth']);
+});
+
+it('denies drivers access to private-dispatch.board on POST /broadcasting/auth', function (): void {
+    config()->set('broadcasting.default', 'reverb');
+    config()->set('broadcasting.connections.reverb.key', 'haulora-reverb-key');
+    config()->set('broadcasting.connections.reverb.secret', 'haulora-reverb-secret');
+    config()->set('broadcasting.connections.reverb.app_id', 'haulora-app');
+    Broadcast::purge();
+    require base_path('routes/channels.php');
+
+    $driver = User::factory()->withRole(UserRole::Driver)->create();
+    $driverToken = $driver->createToken('driver-app')->plainTextToken;
+
+    $this->withHeaders([
+        'Origin' => 'http://localhost:5173',
+        'Authorization' => 'Bearer '.$driverToken,
+    ])->postJson('/broadcasting/auth', [
+        'socket_id' => '1234.5678',
+        'channel_name' => 'private-dispatch.board',
+    ])->assertForbidden();
 });

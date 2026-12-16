@@ -47,6 +47,7 @@ import {
   formatDistance,
   formatWeight,
 } from '@/lib/format';
+import { REVERB_ENABLED, useShipmentRealtime } from '@/lib/realtime';
 
 const NEXT_STATUS_OPTIONS: ShipmentStatus[] = [
   'queued',
@@ -91,6 +92,7 @@ export function ShipmentDetailPage() {
   }, [photoFile]);
 
   const query = useShipmentDetail(id);
+  const realtimeStatus = useShipmentRealtime(query.data?.publicId ?? id, id);
   const portalQuery = useShipmentTrackingPortal(id);
   const statusMutation = useUpdateShipmentStatus(id);
   const podMutation = useSignShipmentPod(id);
@@ -234,6 +236,9 @@ export function ShipmentDetailPage() {
               Shipment {shipment.reference}
             </h1>
             <StatusBadge status={shipment.status} size="md" />
+            {REVERB_ENABLED && realtimeStatus === 'connected' && (
+              <StatusBadge label="Live" variant="success" size="sm" />
+            )}
           </div>
           <p className="text-sm text-muted">
             {shipment.customer} • {shipment.origin.city}, {shipment.origin.country} →{' '}

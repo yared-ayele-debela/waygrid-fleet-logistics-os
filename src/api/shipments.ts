@@ -78,6 +78,7 @@ export function mapApiShipment(
 
   return {
     id: String(raw.id),
+    publicId: raw.publicId,
     reference: raw.reference,
     customer: raw.customerName ?? 'Enterprise Customer',
     status,

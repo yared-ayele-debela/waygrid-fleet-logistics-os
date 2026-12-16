@@ -1,16 +1,19 @@
-import { useEffect } from 'react';
+import { useEffect, useSyncExternalStore } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
+import Echo from 'laravel-echo';
+import Pusher from 'pusher-js';
 import { USE_MOCKS } from '@/api/client';
 import { useAuthStore } from '@/stores/useAuthStore';
 import { dashboardKeys } from '@/features/dashboard/hooks';
 import { dispatchKeys } from '@/features/dispatch/hooks';
 import { shipmentKeys } from '@/features/shipments/hooks';
 import { trackingKeys } from '@/features/tracking/hooks';
+import type { Shipment, ShipmentStatus } from '@/types';
 
 /**
- * Active polling cadence (10 seconds) for live tracking and dashboard KPIs.
- * Once Laravel Echo + Reverb is enabled via VITE_REVERB_ENABLED=true,
- * hooks can disable polling and rely on WebSocket push invalidations below.
+ * Fallback polling cadence (10 seconds) for live tracking and dashboard KPIs
+ * when VITE_REVERB_ENABLED is not "true". When Reverb is enabled, hooks disable
+ * polling and rely on WebSocket push invalidations below.
  */
 export const POLLING_INTERVAL_MS = 10_000;
 
@@ -34,6 +37,24 @@ export const REALTIME_EVENTS = {
   alertCreated: '.AlertCreated',
   shipmentStatusChanged: '.ShipmentStatusChanged',
 } as const;
+
+export type RealtimeConnectionStatus =
+  | 'idle'
+  | 'connecting'
+  | 'connected'
+  | 'reconnecting'
+  | 'disconnected'
+  | 'failed';
+
+export interface ShipmentStatusChangedPayload {
+  shipment_id: number;
+  public_id: string;
+  reference: string;
+  previous_status: string;
+  status: string;
+  progress_percent: number;
+  updated_at: string;
+}
 
 export interface RealtimeConfig {
   enabled: boolean;
@@ -59,26 +80,135 @@ export function getRealtimeConfig(): RealtimeConfig {
   };
 }
 
+declare global {
+  interface Window {
+    Pusher?: typeof Pusher;
+  }
+}
+
+let sharedEcho: Echo<'reverb'> | null = null;
+let sharedEchoToken: string | null = null;
+let connectionStatus: RealtimeConnectionStatus = 'idle';
+const statusListeners = new Set<() => void>();
+
+function setConnectionStatus(next: RealtimeConnectionStatus): void {
+  if (connectionStatus === next) return;
+  connectionStatus = next;
+  statusListeners.forEach((listener) => listener());
+}
+
+function subscribeConnectionStatus(listener: () => void): () => void {
+  statusListeners.add(listener);
+  return () => {
+    statusListeners.delete(listener);
+  };
+}
+
+function getConnectionStatusSnapshot(): RealtimeConnectionStatus {
+  return connectionStatus;
+}
+
+function mapPusherState(state: string): RealtimeConnectionStatus {
+  switch (state) {
+    case 'connected':
+      return 'connected';
+    case 'connecting':
+      return 'connecting';
+    case 'unavailable':
+      return 'reconnecting';
+    case 'failed':
+      return 'failed';
+    case 'disconnected':
+    default:
+      return 'disconnected';
+  }
+}
+
+function getOrCreateEcho(token: string, config: RealtimeConfig): Echo<'reverb'> {
+  if (sharedEcho && sharedEchoToken === token) {
+    return sharedEcho;
+  }
+
+  if (sharedEcho) {
+    sharedEcho.disconnect();
+    sharedEcho = null;
+    sharedEchoToken = null;
+  }
+
+  if (typeof window !== 'undefined') {
+    window.Pusher = Pusher;
+  }
+
+  setConnectionStatus('connecting');
+
+  const echo = new Echo<'reverb'>({
+    broadcaster: 'reverb',
+    key: config.appKey,
+    wsHost: config.wsHost,
+    wsPort: config.wsPort,
+    wssPort: config.wsPort,
+    forceTLS: config.scheme === 'https',
+    enabledTransports: ['ws', 'wss'],
+    authEndpoint: config.authEndpoint,
+    auth: {
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: 'application/json',
+      },
+    },
+  });
+
+  const pusherConnection = echo.connector?.pusher?.connection;
+  if (pusherConnection) {
+    setConnectionStatus(mapPusherState(pusherConnection.state));
+    pusherConnection.bind('state_change', (states: { current: string }) => {
+      setConnectionStatus(mapPusherState(states.current));
+    });
+  }
+
+  sharedEcho = echo;
+  sharedEchoToken = token;
+  return echo;
+}
+
+function teardownSharedEcho(echoToClose?: Echo<'reverb'>): void {
+  if (echoToClose && sharedEcho !== echoToClose) {
+    echoToClose.disconnect();
+    return;
+  }
+  if (sharedEcho) {
+    sharedEcho.disconnect();
+    sharedEcho = null;
+    sharedEchoToken = null;
+  }
+  setConnectionStatus('idle');
+}
+
+export function useRealtimeConnectionStatus(): RealtimeConnectionStatus {
+  return useSyncExternalStore(
+    subscribeConnectionStatus,
+    getConnectionStatusSnapshot,
+    () => 'idle',
+  );
+}
+
 /**
- * Central realtime subscription bridge mounted inside `App.tsx`.
+ * Central Laravel Echo + Reverb realtime subscription bridge mounted inside `App.tsx`.
  *
- * Currently uses TanStack Query 10-second polling (`POLLING_INTERVAL_MS`) on
- * Dashboard and Live Tracking. To switch to Laravel Echo + Reverb later:
- *
- * 1. Install client packages: `pnpm add laravel-echo pusher-js`
- * 2. Set `VITE_REVERB_ENABLED=true` in `.env` and start `php artisan reverb:start`
- * 3. Initialize `new Echo({ broadcaster: 'reverb', ... })` inside this effect
- *    using `config` and `Authorization: Bearer ${token}` for `/broadcasting/auth`,
- *    then subscribe to `REALTIME_CHANNELS.*` and call `invalidateRealtimeTopic(...)`.
+ * Subscribes to private channels defined in `backend/routes/channels.php`
+ * (`fleet.tracking`, `alerts.feed`, and `dispatch.board` for dispatch-capable roles)
+ * and invalidates the corresponding TanStack Query caches on push events.
  */
 export function useRealtimeSubscriptions(): void {
   const queryClient = useQueryClient();
   const token = useAuthStore((s) => s.token);
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
+  const userRole = useAuthStore((s) => s.user?.role);
 
   useEffect(() => {
     const config = getRealtimeConfig();
     if (!config.enabled || !isAuthenticated || !token) {
+      teardownSharedEcho();
       return;
     }
 
@@ -89,52 +219,104 @@ export function useRealtimeSubscriptions(): void {
           break;
         case 'dispatch':
           void queryClient.invalidateQueries({ queryKey: dispatchKeys.all });
+          void queryClient.invalidateQueries({ queryKey: dashboardKeys.all });
           break;
         case 'alerts':
           void queryClient.invalidateQueries({ queryKey: dashboardKeys.all });
           break;
         case 'shipments':
           void queryClient.invalidateQueries({ queryKey: shipmentKeys.all });
+          void queryClient.invalidateQueries({ queryKey: dispatchKeys.all });
           void queryClient.invalidateQueries({ queryKey: dashboardKeys.all });
           break;
       }
     };
 
-    /*
-     * Laravel Echo + Reverb drop-in wiring:
-     *
-     * import Echo from 'laravel-echo';
-     * import Pusher from 'pusher-js';
-     * window.Pusher = Pusher;
-     *
-     * const echo = new Echo({
-     *   broadcaster: 'reverb',
-     *   key: config.appKey,
-     *   wsHost: config.wsHost,
-     *   wsPort: config.wsPort,
-     *   wssPort: config.wsPort,
-     *   forceTLS: config.scheme === 'https',
-     *   enabledTransports: ['ws', 'wss'],
-     *   authEndpoint: config.authEndpoint,
-     *   auth: { headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' } },
-     * });
-     *
-     * echo.private(REALTIME_CHANNELS.fleetTracking)
-     *   .listen(REALTIME_EVENTS.vehiclePositionUpdated, () => invalidateRealtimeTopic('tracking'));
-     *
-     * echo.private(REALTIME_CHANNELS.dispatchBoard)
-     *   .listen(REALTIME_EVENTS.dispatchBoardUpdated, () => invalidateRealtimeTopic('dispatch'));
-     *
-     * echo.private(REALTIME_CHANNELS.alertsFeed)
-     *   .listen(REALTIME_EVENTS.alertCreated, () => invalidateRealtimeTopic('alerts'));
-     *
-     * return () => {
-     *   echo.leave(REALTIME_CHANNELS.fleetTracking);
-     *   echo.leave(REALTIME_CHANNELS.dispatchBoard);
-     *   echo.leave(REALTIME_CHANNELS.alertsFeed);
-     *   echo.disconnect();
-     * };
-     */
-    void invalidateRealtimeTopic;
-  }, [isAuthenticated, token, queryClient]);
+    const echo = getOrCreateEcho(token, config);
+    const canSubscribeDispatch =
+      userRole === 'admin' || userRole === 'dispatcher' || userRole === 'fleet_manager';
+
+    echo
+      .private(REALTIME_CHANNELS.fleetTracking)
+      .listen(REALTIME_EVENTS.vehiclePositionUpdated, () => invalidateRealtimeTopic('tracking'));
+
+    echo
+      .private(REALTIME_CHANNELS.alertsFeed)
+      .listen(REALTIME_EVENTS.alertCreated, () => invalidateRealtimeTopic('alerts'));
+
+    if (canSubscribeDispatch) {
+      echo
+        .private(REALTIME_CHANNELS.dispatchBoard)
+        .listen(REALTIME_EVENTS.dispatchBoardUpdated, () => invalidateRealtimeTopic('dispatch'))
+        .listen(REALTIME_EVENTS.shipmentStatusChanged, () => invalidateRealtimeTopic('shipments'));
+    }
+
+    return () => {
+      echo.leave(REALTIME_CHANNELS.fleetTracking);
+      echo.leave(REALTIME_CHANNELS.alertsFeed);
+      if (canSubscribeDispatch) {
+        echo.leave(REALTIME_CHANNELS.dispatchBoard);
+      }
+      teardownSharedEcho(echo);
+    };
+  }, [isAuthenticated, token, userRole, queryClient]);
+}
+
+/**
+ * Subscribe to live `ShipmentStatusChanged` broadcasts on `private-shipments.{publicId}`
+ * so `ShipmentDetailPage` updates status & progress bar immediately without a reload.
+ */
+export function useShipmentRealtime(
+  shipmentChannelId?: string | null,
+  shipmentQueryId?: string,
+): RealtimeConnectionStatus {
+  const queryClient = useQueryClient();
+  const token = useAuthStore((s) => s.token);
+  const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
+  const status = useRealtimeConnectionStatus();
+
+  useEffect(() => {
+    const config = getRealtimeConfig();
+    if (!config.enabled || !isAuthenticated || !token || !shipmentChannelId) {
+      return;
+    }
+
+    const echo = getOrCreateEcho(token, config);
+    const channelName = REALTIME_CHANNELS.shipment(shipmentChannelId);
+    const detailKeyId = shipmentQueryId || shipmentChannelId;
+
+    echo
+      .private(channelName)
+      .listen(
+        REALTIME_EVENTS.shipmentStatusChanged,
+        (payload: ShipmentStatusChangedPayload) => {
+          const mappedStatus: ShipmentStatus =
+            payload.status === 'cancelled'
+              ? 'delayed'
+              : (payload.status as ShipmentStatus);
+
+          queryClient.setQueryData<Shipment>(shipmentKeys.detail(detailKeyId), (prev) => {
+            if (!prev) return prev;
+            return {
+              ...prev,
+              status: mappedStatus,
+              progressPct:
+                typeof payload.progress_percent === 'number'
+                  ? payload.progress_percent
+                  : prev.progressPct,
+            };
+          });
+
+          void queryClient.invalidateQueries({ queryKey: shipmentKeys.detail(detailKeyId) });
+          void queryClient.invalidateQueries({ queryKey: shipmentKeys.all });
+          void queryClient.invalidateQueries({ queryKey: dashboardKeys.all });
+        },
+      );
+
+    return () => {
+      echo.leave(channelName);
+    };
+  }, [isAuthenticated, token, shipmentChannelId, shipmentQueryId, queryClient]);
+
+  return status;
 }
