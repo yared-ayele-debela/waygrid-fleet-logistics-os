@@ -188,10 +188,22 @@ export function mapApiVehicle(raw: ApiVehicle): Vehicle {
     documents: (raw.documents ?? []).map(mapApiDocument),
     telemetry: {
       speedKmh: Math.round(pos?.speed ?? 0),
-      fuelLevelPct: 74,
-      engineTempC: (pos?.speed ?? 0) > 5 ? 86 : 38,
-      batteryVolts: raw.fuelType === 'electric' ? 398 : 24.4,
-      tirePressurePsi: 105,
+      fuelLevelPct:
+        pos?.fuelLevelPct != null ? Math.round(pos.fuelLevelPct) : 74,
+      engineTempC:
+        pos?.engineTempC != null
+          ? Math.round(pos.engineTempC)
+          : (pos?.speed ?? 0) > 5
+            ? 86
+            : 38,
+      batteryVolts:
+        pos?.batteryVolts != null
+          ? Number(pos.batteryVolts.toFixed(1))
+          : raw.fuelType === 'electric'
+            ? 398
+            : 24.4,
+      tirePressurePsi:
+        pos?.tirePressurePsi != null ? Math.round(pos.tirePressurePsi) : 105,
       lat: pos?.lat ?? depot?.lat ?? 51.9244,
       lng: pos?.lng ?? depot?.lng ?? 4.4777,
       heading: pos?.heading ?? 0,
@@ -510,12 +522,48 @@ export const vehiclesApi = {
       mapApiFuelLog(f, vehicle.plate),
     );
 
-    const tel = toCamelCaseDeep<{ history?: ApiGpsPosition[] }>(telRes.data.data ?? {});
+    const tel = toCamelCaseDeep<{
+      latestPosition?: ApiGpsPosition | null;
+      history?: ApiGpsPosition[];
+    }>(telRes.data.data ?? {});
+
+    if (tel.latestPosition) {
+      const lp = tel.latestPosition;
+      vehicle.telemetry = {
+        ...vehicle.telemetry,
+        speedKmh: Math.round(lp.speed ?? vehicle.telemetry.speedKmh),
+        fuelLevelPct:
+          lp.fuelLevelPct != null ? Math.round(lp.fuelLevelPct) : vehicle.telemetry.fuelLevelPct,
+        engineTempC:
+          lp.engineTempC != null ? Math.round(lp.engineTempC) : vehicle.telemetry.engineTempC,
+        batteryVolts:
+          lp.batteryVolts != null
+            ? Number(lp.batteryVolts.toFixed(1))
+            : vehicle.telemetry.batteryVolts,
+        tirePressurePsi:
+          lp.tirePressurePsi != null
+            ? Math.round(lp.tirePressurePsi)
+            : vehicle.telemetry.tirePressurePsi,
+        lat: lp.lat ?? vehicle.telemetry.lat,
+        lng: lp.lng ?? vehicle.telemetry.lng,
+        heading: lp.heading ?? vehicle.telemetry.heading,
+        updatedAt: lp.recordedAt ?? vehicle.telemetry.updatedAt,
+      };
+    }
+
     const telemetrySeries = (tel.history ?? []).map((pt, idx) => ({
       time: new Date(pt.recordedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
       speedKmh: Math.round(pt.speed),
-      engineTempC: pt.speed > 5 ? 82 + (idx % 9) : 38,
-      fuelPct: Math.max(15, 88 - idx * 2),
+      engineTempC:
+        pt.engineTempC != null
+          ? Math.round(pt.engineTempC)
+          : pt.speed > 5
+            ? 82 + (idx % 9)
+            : 38,
+      fuelPct:
+        pt.fuelLevelPct != null
+          ? Math.round(pt.fuelLevelPct)
+          : Math.max(15, 88 - idx * 2),
     }));
 
     return { vehicle, trips, maintenance, fuelLogs, telemetrySeries };

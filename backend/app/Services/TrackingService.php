@@ -58,12 +58,17 @@ class TrackingService
                 'plate' => $vehicle->plate,
                 'model' => "{$vehicle->make} {$vehicle->model}",
                 'status' => $vehicle->status?->value ?? $vehicle->status,
+                'fuel_type' => $vehicle->fuel_type?->value ?? $vehicle->fuel_type,
                 'region' => $vehicle->depot?->region,
                 'driver_name' => $vehicle->currentDriver?->user?->name,
                 'lat' => $pos?->lat ?? $vehicle->depot?->lat,
                 'lng' => $pos?->lng ?? $vehicle->depot?->lng,
                 'speed' => $pos?->speed ?? 0.0,
                 'heading' => $pos?->heading ?? 0.0,
+                'fuel_level_pct' => $pos?->fuel_level_pct,
+                'engine_temp_c' => $pos?->engine_temp_c,
+                'battery_volts' => $pos?->battery_volts,
+                'tire_pressure_psi' => $pos?->tire_pressure_psi,
                 'recorded_at' => $pos?->recorded_at?->toIso8601String(),
                 'eta' => $etaIso,
                 'active_shipment' => $activeShipment ? [
@@ -126,6 +131,18 @@ class TrackingService
                 'lng' => (float) $item['lng'],
                 'speed' => (float) $item['speed'],
                 'heading' => (float) ($item['heading'] ?? 0),
+                'fuel_level_pct' => array_key_exists('fuel_level_pct', $item) && $item['fuel_level_pct'] !== null
+                    ? (float) $item['fuel_level_pct']
+                    : null,
+                'engine_temp_c' => array_key_exists('engine_temp_c', $item) && $item['engine_temp_c'] !== null
+                    ? (float) $item['engine_temp_c']
+                    : null,
+                'battery_volts' => array_key_exists('battery_volts', $item) && $item['battery_volts'] !== null
+                    ? (float) $item['battery_volts']
+                    : null,
+                'tire_pressure_psi' => array_key_exists('tire_pressure_psi', $item) && $item['tire_pressure_psi'] !== null
+                    ? (float) $item['tire_pressure_psi']
+                    : null,
                 'recorded_at' => $recordedAt,
                 'created_at' => $nowStr,
                 'updated_at' => $nowStr,
@@ -143,7 +160,18 @@ class TrackingService
             VehicleLatestPosition::upsert(
                 array_values($latestByVehicle),
                 ['vehicle_id'],
-                ['lat', 'lng', 'speed', 'heading', 'recorded_at', 'updated_at'],
+                [
+                    'lat',
+                    'lng',
+                    'speed',
+                    'heading',
+                    'fuel_level_pct',
+                    'engine_temp_c',
+                    'battery_volts',
+                    'tire_pressure_psi',
+                    'recorded_at',
+                    'updated_at',
+                ],
             );
         }
 

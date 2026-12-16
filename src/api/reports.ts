@@ -142,7 +142,14 @@ export const reportsApi = {
       }),
     ]);
 
-    const util = toCamelCaseDeep<{ utilizationPercent: number }>(utilRes.data.data);
+    const util = toCamelCaseDeep<{
+      utilizationPercent: number;
+      series?: Array<{
+        period: string;
+        utilizationPercent: number;
+        onTimePercent: number;
+      }>;
+    }>(utilRes.data.data);
     const onTime = toCamelCaseDeep<{ onTimePercent: number }>(onTimeRes.data.data);
     const cost = toCamelCaseDeep<{
       revenue: number;
@@ -155,7 +162,10 @@ export const reportsApi = {
         driverId: number;
         name: string;
         depot: string | null;
+        region?: 'EU' | 'US';
         performanceScore: number;
+        onTimeRate?: number;
+        totalKm?: number;
         shipmentsCount: number;
       }>
     >(rankRes.data.data ?? []);
@@ -171,17 +181,32 @@ export const reportsApi = {
       licenseExpiry: '2028-01-01',
       availability: 'available',
       performanceScore: r.performanceScore,
-      onTimeRate: Math.min(99.5, Number((88 + (r.performanceScore - 80) * 0.55).toFixed(1))),
+      onTimeRate: r.onTimeRate ?? 100,
       totalTrips: r.shipmentsCount,
-      totalKm: r.shipmentsCount * 850,
+      totalKm: Math.round(r.totalKm ?? 0),
       assignedVehicleId: null,
       assignedVehiclePlate: null,
       depotId: '',
       depotName: r.depot ?? 'Regional Hub',
-      region: 'US',
+      region: r.region === 'EU' ? 'EU' : 'US',
       violations: [],
       hosWeekly: [],
     }));
+
+    const utilizationSeries =
+      util.series && util.series.length > 0
+        ? util.series.map((pt) => ({
+            period: pt.period,
+            utilizationPct: pt.utilizationPercent,
+            onTimePct: pt.onTimePercent,
+          }))
+        : [
+            {
+              period: 'Current',
+              utilizationPct: util.utilizationPercent,
+              onTimePct: onTime.onTimePercent,
+            },
+          ];
 
     return {
       kpis: {
@@ -191,14 +216,7 @@ export const reportsApi = {
         totalRevenueUsd: cost.revenue,
         grossMarginPct: cost.grossMarginPercent,
       },
-      utilizationSeries: [
-        { period: 'Wk 1', utilizationPct: Math.max(60, util.utilizationPercent - 6), onTimePct: Math.max(85, onTime.onTimePercent - 2.4) },
-        { period: 'Wk 2', utilizationPct: Math.max(62, util.utilizationPercent - 4), onTimePct: Math.max(86, onTime.onTimePercent - 1.5) },
-        { period: 'Wk 3', utilizationPct: Math.max(64, util.utilizationPercent - 5), onTimePct: Math.max(86, onTime.onTimePercent - 1.8) },
-        { period: 'Wk 4', utilizationPct: Math.max(66, util.utilizationPercent - 2), onTimePct: Math.max(88, onTime.onTimePercent - 0.8) },
-        { period: 'Wk 5', utilizationPct: Math.max(68, util.utilizationPercent - 1), onTimePct: Math.max(89, onTime.onTimePercent - 0.4) },
-        { period: 'Wk 6', utilizationPct: util.utilizationPercent, onTimePct: onTime.onTimePercent },
-      ],
+      utilizationSeries,
       costBreakdown: (cost.categories ?? []).map((c, idx) => ({
         name: c.category,
         amountUsd: c.amount,

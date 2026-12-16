@@ -45,8 +45,8 @@ class DriverController extends Controller
     {
         $this->authorize('view', $driver);
 
-        $driver->load(['user', 'depot', 'currentVehicle'])
-            ->loadCount(['shipments', 'violations']);
+        $driver->load(['user', 'depot', 'currentVehicle']);
+        $this->driverService->loadPerformanceAggregates($driver);
 
         return $this->successResponse(new DriverResource($driver));
     }

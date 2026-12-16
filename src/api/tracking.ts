@@ -52,12 +52,17 @@ interface ApiLiveTrackingVehicle {
   plate: string;
   model: string;
   status: string;
+  fuelType?: 'diesel' | 'electric' | 'lng' | 'hybrid';
   region?: 'EU' | 'US';
   driverName: string | null;
   lat: number | null;
   lng: number | null;
   speed: number;
   heading: number;
+  fuelLevelPct?: number | null;
+  engineTempC?: number | null;
+  batteryVolts?: number | null;
+  tirePressurePsi?: number | null;
   recordedAt: string | null;
   eta: string | null;
   activeShipment: {
@@ -177,15 +182,34 @@ export const trackingApi = {
         odometerKm: 0,
         nextServiceKm: 30000,
         nextServiceDate: new Date().toISOString().slice(0, 10),
-        fuelType: 'Diesel',
+        fuelType:
+          item.fuelType === 'electric'
+            ? 'Electric'
+            : item.fuelType === 'lng'
+              ? 'LNG'
+              : item.fuelType === 'hybrid'
+                ? 'Hybrid'
+                : 'Diesel',
         region: item.region === 'EU' ? 'EU' : 'US',
         documents: [],
         telemetry: {
           speedKmh: Math.round(item.speed ?? 0),
-          fuelLevelPct: 74,
-          engineTempC: (item.speed ?? 0) > 5 ? 86 : 36,
-          batteryVolts: 24.4,
-          tirePressurePsi: 105,
+          fuelLevelPct:
+            item.fuelLevelPct != null ? Math.round(item.fuelLevelPct) : 74,
+          engineTempC:
+            item.engineTempC != null
+              ? Math.round(item.engineTempC)
+              : (item.speed ?? 0) > 5
+                ? 86
+                : 36,
+          batteryVolts:
+            item.batteryVolts != null
+              ? Number(item.batteryVolts.toFixed(1))
+              : item.fuelType === 'electric'
+                ? 398
+                : 24.4,
+          tirePressurePsi:
+            item.tirePressurePsi != null ? Math.round(item.tirePressurePsi) : 105,
           lat,
           lng,
           heading: item.heading ?? 0,

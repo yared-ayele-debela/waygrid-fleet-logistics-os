@@ -12,6 +12,19 @@ class DriverResource extends BaseResource
             ? (int) now()->startOfDay()->diffInDays($this->license_expires_at->startOfDay(), false)
             : null;
 
+        $attributes = $this->resource->getAttributes();
+        $hasDeliveryCounts = array_key_exists('delivered_shipments_count', $attributes)
+            || array_key_exists('delayed_shipments_count', $attributes);
+        $deliveredCount = (int) ($this->delivered_shipments_count ?? 0);
+        $delayedCount = (int) ($this->delayed_shipments_count ?? 0);
+        $evaluatedCount = $deliveredCount + $delayedCount;
+        $onTimeRate = $hasDeliveryCounts
+            ? ($evaluatedCount > 0 ? round(($deliveredCount / $evaluatedCount) * 100, 1) : 100.0)
+            : null;
+
+        $hasTotalKm = array_key_exists('total_distance_km', $attributes);
+        $totalKm = $hasTotalKm ? round((float) ($this->total_distance_km ?? 0), 1) : null;
+
         return [
             'id' => $this->id,
             'public_id' => $this->public_id,
@@ -31,6 +44,8 @@ class DriverResource extends BaseResource
             'phone' => $this->phone,
             'status' => $this->status,
             'performance_score' => $this->performance_score,
+            'on_time_rate' => $onTimeRate,
+            'total_km' => $totalKm,
             'hours_this_week' => $this->hours_this_week,
             'current_vehicle' => $this->whenLoaded('currentVehicle', fn () => $this->currentVehicle ? [
                 'id' => $this->currentVehicle->id,

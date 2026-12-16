@@ -17,6 +17,10 @@ class GpsPosition extends Model
         'lng',
         'speed',
         'heading',
+        'fuel_level_pct',
+        'engine_temp_c',
+        'battery_volts',
+        'tire_pressure_psi',
         'recorded_at',
     ];
 
@@ -27,6 +31,10 @@ class GpsPosition extends Model
             'lng' => 'float',
             'speed' => 'float',
             'heading' => 'float',
+            'fuel_level_pct' => 'float',
+            'engine_temp_c' => 'float',
+            'battery_volts' => 'float',
+            'tire_pressure_psi' => 'float',
             'recorded_at' => 'datetime',
         ];
     }

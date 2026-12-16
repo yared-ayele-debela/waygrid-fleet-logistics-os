@@ -21,6 +21,10 @@ class IngestGpsPositionRequest extends FormRequest
                 'positions.*.lng' => ['required', 'numeric', 'between:-180,180'],
                 'positions.*.speed' => ['required', 'numeric', 'min:0', 'max:220'],
                 'positions.*.heading' => ['sometimes', 'numeric', 'min:0', 'max:360'],
+                'positions.*.fuel_level_pct' => ['nullable', 'numeric', 'between:0,100'],
+                'positions.*.engine_temp_c' => ['nullable', 'numeric', 'between:-40,200'],
+                'positions.*.battery_volts' => ['nullable', 'numeric', 'between:0,1000'],
+                'positions.*.tire_pressure_psi' => ['nullable', 'numeric', 'between:0,200'],
                 'positions.*.recorded_at' => ['nullable', 'date'],
             ];
         }
@@ -31,6 +35,10 @@ class IngestGpsPositionRequest extends FormRequest
             'lng' => ['required', 'numeric', 'between:-180,180'],
             'speed' => ['required', 'numeric', 'min:0', 'max:220'],
             'heading' => ['sometimes', 'numeric', 'min:0', 'max:360'],
+            'fuel_level_pct' => ['nullable', 'numeric', 'between:0,100'],
+            'engine_temp_c' => ['nullable', 'numeric', 'between:-40,200'],
+            'battery_volts' => ['nullable', 'numeric', 'between:0,1000'],
+            'tire_pressure_psi' => ['nullable', 'numeric', 'between:0,200'],
             'recorded_at' => ['nullable', 'date'],
         ];
     }

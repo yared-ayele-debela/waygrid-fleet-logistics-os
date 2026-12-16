@@ -51,7 +51,7 @@ it('ingests GPS positions via API key, upserts vehicle_latest_positions, queues 
     ])->assertUnauthorized()
         ->assertJsonPath('code', 'UNAUTHORIZED_DEVICE');
 
-    // Valid API key -> 201, upserts vehicle_latest_positions, queues batch insert, recalculates progress ~50%
+    // Valid API key -> 201, upserts vehicle_latest_positions (including OBD-II sensors), queues batch insert, recalculates progress ~50%
     $this->withHeader('X-GPS-API-Key', config('haulora.gps_ingest_api_key'))
         ->postJson('/api/v1/tracking/positions', [
             'vehicle_id' => $vehicle->id,
@@ -59,12 +59,25 @@ it('ingests GPS positions via API key, upserts vehicle_latest_positions, queues 
             'lng' => -80.0,
             'speed' => 88,
             'heading' => 0,
+            'fuel_level_pct' => 64.5,
+            'engine_temp_c' => 91.2,
+            'battery_volts' => 24.6,
+            'tire_pressure_psi' => 108.4,
         ])->assertCreated()
         ->assertJsonPath('data.ingested_count', 1)
-        ->assertJsonPath('data.shipment_progress_percent', 50);
+        ->assertJsonPath('data.shipment_progress_percent', 50)
+        ->assertJsonPath('data.position.fuel_level_pct', 64.5)
+        ->assertJsonPath('data.position.engine_temp_c', 91.2)
+        ->assertJsonPath('data.position.battery_volts', 24.6)
+        ->assertJsonPath('data.position.tire_pressure_psi', 108.4);
 
+    $latestPos = VehicleLatestPosition::where('vehicle_id', $vehicle->id)->first();
     expect($shipment->fresh()->progress_percent)->toBe(50)
-        ->and(VehicleLatestPosition::where('vehicle_id', $vehicle->id)->first()?->lat)->toBe(41.0)
+        ->and($latestPos?->lat)->toBe(41.0)
+        ->and($latestPos?->fuel_level_pct)->toBe(64.5)
+        ->and($latestPos?->engine_temp_c)->toBe(91.2)
+        ->and($latestPos?->battery_volts)->toBe(24.6)
+        ->and($latestPos?->tire_pressure_psi)->toBe(108.4)
         ->and(GpsPosition::where('vehicle_id', $vehicle->id)->count())->toBe(0);
 
     Queue::assertPushed(StoreGpsPositionsBatchJob::class, function (StoreGpsPositionsBatchJob $job): bool {
@@ -76,18 +89,33 @@ it('ingests GPS positions via API key, upserts vehicle_latest_positions, queues 
     expect(GpsPosition::where('vehicle_id', $vehicle->id)->count())->toBe(1);
     Event::assertDispatched(VehiclePositionUpdated::class);
 
-    // Live tracking reads from vehicle_latest_positions & history reads from gps_positions
+    // Live tracking reads from vehicle_latest_positions & history/telemetry read from gps_positions
     $admin = User::factory()->withRole(UserRole::Admin)->create();
     Sanctum::actingAs($admin);
 
     $this->getJson('/api/v1/tracking/vehicles')
         ->assertOk()
         ->assertJsonCount(1, 'data')
-        ->assertJsonPath('data.0.lat', 41);
+        ->assertJsonPath('data.0.lat', 41)
+        ->assertJsonPath('data.0.fuel_level_pct', 64.5)
+        ->assertJsonPath('data.0.engine_temp_c', 91.2)
+        ->assertJsonPath('data.0.battery_volts', 24.6)
+        ->assertJsonPath('data.0.tire_pressure_psi', 108.4);
 
     $this->getJson("/api/v1/tracking/vehicles/{$vehicle->public_id}/history")
         ->assertOk()
-        ->assertJsonCount(1, 'data');
+        ->assertJsonCount(1, 'data')
+        ->assertJsonPath('data.0.fuel_level_pct', 64.5)
+        ->assertJsonPath('data.0.tire_pressure_psi', 108.4);
+
+    $this->getJson("/api/v1/vehicles/{$vehicle->public_id}/telemetry")
+        ->assertOk()
+        ->assertJsonPath('data.latest_position.fuel_level_pct', 64.5)
+        ->assertJsonPath('data.latest_position.engine_temp_c', 91.2)
+        ->assertJsonPath('data.latest_position.battery_volts', 24.6)
+        ->assertJsonPath('data.latest_position.tire_pressure_psi', 108.4)
+        ->assertJsonPath('data.history.0.fuel_level_pct', 64.5)
+        ->assertJsonPath('data.history.0.engine_temp_c', 91.2);
 
     // Geofence CRUD (create, list, update radius/center, delete)
     $gf = $this->postJson('/api/v1/geofences', [
@@ -359,4 +387,111 @@ it('serves reports, queues CSV and PDF exports, manages settings, and runs daily
     $this->getJson('/docs/api.json')
         ->assertOk()
         ->assertJsonPath('info.title', 'Haulora API Documentation');
+});
+
+it('computes real per-driver on_time_rate, total_km, and multi-week utilization series from shipments', function (): void {
+    $admin = User::factory()->withRole(UserRole::Admin)->create();
+    Sanctum::actingAs($admin);
+
+    $vehicle1 = Vehicle::factory()->create(['status' => 'in_transit']);
+    $vehicle2 = Vehicle::factory()->create(['status' => 'available']);
+    $driver = Driver::factory()->create(['performance_score' => 94]);
+
+    // 3 delivered (600 + 800 + 1000 = 2400 km) + 1 delayed (400 km) + 1 cancelled (999 km excluded)
+    // => on_time_rate = 3 / 4 = 75.0%, total_km = 2800.0
+    Shipment::factory()->create([
+        'driver_id' => $driver->id,
+        'vehicle_id' => $vehicle1->id,
+        'status' => ShipmentStatus::Delivered->value,
+        'distance_km' => 600,
+        'scheduled_start' => now()->subWeeks(2)->startOfWeek()->addDay(),
+        'scheduled_end' => now()->subWeeks(2)->startOfWeek()->addDays(2),
+    ]);
+    Shipment::factory()->create([
+        'driver_id' => $driver->id,
+        'vehicle_id' => $vehicle2->id,
+        'status' => ShipmentStatus::Delivered->value,
+        'distance_km' => 800,
+        'scheduled_start' => now()->subWeeks(2)->startOfWeek()->addDays(3),
+        'scheduled_end' => now()->subWeeks(2)->startOfWeek()->addDays(4),
+    ]);
+    Shipment::factory()->create([
+        'driver_id' => $driver->id,
+        'vehicle_id' => $vehicle1->id,
+        'status' => ShipmentStatus::Delivered->value,
+        'distance_km' => 1000,
+        'scheduled_start' => now()->startOfWeek()->addHours(4),
+        'scheduled_end' => now()->startOfWeek()->addDay(),
+    ]);
+    Shipment::factory()->create([
+        'driver_id' => $driver->id,
+        'vehicle_id' => $vehicle1->id,
+        'status' => ShipmentStatus::Delayed->value,
+        'distance_km' => 400,
+        'scheduled_start' => now()->startOfWeek()->addDay(),
+        'scheduled_end' => now()->startOfWeek()->addDays(2),
+    ]);
+    Shipment::factory()->create([
+        'driver_id' => $driver->id,
+        'vehicle_id' => $vehicle2->id,
+        'status' => ShipmentStatus::Cancelled->value,
+        'distance_km' => 999,
+        'scheduled_start' => now()->startOfWeek()->addDay(),
+        'scheduled_end' => now()->startOfWeek()->addDays(2),
+    ]);
+
+    // Driver index & show expose real on_time_rate and total_km
+    $this->getJson('/api/v1/drivers')
+        ->assertOk()
+        ->assertJsonPath('data.0.on_time_rate', 75)
+        ->assertJsonPath('data.0.total_km', 2800);
+
+    $this->getJson("/api/v1/drivers/{$driver->public_id}")
+        ->assertOk()
+        ->assertJsonPath('data.on_time_rate', 75)
+        ->assertJsonPath('data.total_km', 2800);
+
+    // Driver ranking report exposes real on_time_rate and total_km
+    $this->getJson('/api/v1/reports/driver-ranking')
+        ->assertOk()
+        ->assertJsonPath('data.0.on_time_rate', 75)
+        ->assertJsonPath('data.0.total_km', 2800);
+
+    // Utilization report returns a real multi-week time-series array
+    $utilRes = $this->getJson('/api/v1/reports/utilization')
+        ->assertOk()
+        ->assertJsonStructure([
+            'data' => [
+                'series' => [
+                    '*' => [
+                        'period',
+                        'week_start',
+                        'week_end',
+                        'active_vehicles',
+                        'shipments_count',
+                        'utilization_percent',
+                        'on_time_percent',
+                    ],
+                ],
+            ],
+        ]);
+
+    $series = collect($utilRes->json('data.series'));
+    expect($series->count())->toBeGreaterThanOrEqual(4);
+
+    // Two weeks ago: both vehicles operated 2 delivered shipments => 100% utilization & 100% on-time
+    $twoWeeksAgoStart = now()->subWeeks(2)->startOfWeek()->toDateString();
+    $twoWeeksAgoPoint = $series->firstWhere('week_start', $twoWeeksAgoStart);
+    expect($twoWeeksAgoPoint)->not->toBeNull()
+        ->and($twoWeeksAgoPoint['active_vehicles'])->toBe(2)
+        ->and($twoWeeksAgoPoint['utilization_percent'])->toEqual(100)
+        ->and($twoWeeksAgoPoint['on_time_percent'])->toEqual(100);
+
+    // Current week: 1 of 2 vehicles active (cancelled excluded), 1 delivered + 1 delayed => 50% util & 50% on-time
+    $currentWeekStart = now()->startOfWeek()->toDateString();
+    $currentWeekPoint = $series->firstWhere('week_start', $currentWeekStart);
+    expect($currentWeekPoint)->not->toBeNull()
+        ->and($currentWeekPoint['active_vehicles'])->toBe(1)
+        ->and($currentWeekPoint['utilization_percent'])->toEqual(50)
+        ->and($currentWeekPoint['on_time_percent'])->toEqual(50);
 });

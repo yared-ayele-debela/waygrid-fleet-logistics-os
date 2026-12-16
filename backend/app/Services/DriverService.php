@@ -2,26 +2,62 @@
 
 namespace App\Services;
 
+use App\Enums\ShipmentStatus;
 use App\Enums\UserRole;
 use App\Models\Driver;
 use App\Models\DriverViolation;
 use App\Models\User;
 use App\Models\Vehicle;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 
 class DriverService
 {
+    /**
+     * Attach real shipment counts (total, delivered, delayed), violations count,
+     * and summed distance_km onto a Driver query without N+1 queries.
+     */
+    public static function applyPerformanceAggregates(Builder $query): Builder
+    {
+        return $query
+            ->withCount([
+                'shipments',
+                'violations',
+                'shipments as delivered_shipments_count' => fn (Builder $q) => $q->where('status', ShipmentStatus::Delivered->value),
+                'shipments as delayed_shipments_count' => fn (Builder $q) => $q->where('status', ShipmentStatus::Delayed->value),
+            ])
+            ->withSum(
+                ['shipments as total_distance_km' => fn (Builder $q) => $q->where('status', '!=', ShipmentStatus::Cancelled->value)],
+                'distance_km',
+            );
+    }
+
+    public function loadPerformanceAggregates(Driver $driver): Driver
+    {
+        return $driver
+            ->loadCount([
+                'shipments',
+                'violations',
+                'shipments as delivered_shipments_count' => fn (Builder $q) => $q->where('status', ShipmentStatus::Delivered->value),
+                'shipments as delayed_shipments_count' => fn (Builder $q) => $q->where('status', ShipmentStatus::Delayed->value),
+            ])
+            ->loadSum(
+                ['shipments as total_distance_km' => fn (Builder $q) => $q->where('status', '!=', ShipmentStatus::Cancelled->value)],
+                'distance_km',
+            );
+    }
+
     public function list(Request $request): LengthAwarePaginator
     {
         $rawSort = trim((string) $request->input('sort', ''));
         $sortByName = $rawSort === 'name' || $rawSort === '-name';
 
-        $query = Driver::query()
-            ->with(['user', 'depot', 'currentVehicle'])
-            ->withCount(['shipments', 'violations'])
+        $query = self::applyPerformanceAggregates(
+            Driver::query()->with(['user', 'depot', 'currentVehicle'])
+        )
             ->filterQuery($request, [
                 'filters' => [
                     'status' => 'status',
@@ -92,7 +128,7 @@ class DriverService
                 Vehicle::whereKey($data['assigned_vehicle_id'])->update(['current_driver_id' => $driver->id]);
             }
 
-            return $driver->load(['user', 'depot', 'currentVehicle']);
+            return $this->loadPerformanceAggregates($driver->load(['user', 'depot', 'currentVehicle']));
         });
     }
 
@@ -114,7 +150,7 @@ class DriverService
             unset($data['name'], $data['assigned_vehicle_id']);
             $driver->update($data);
 
-            return $driver->fresh()->load(['user', 'depot', 'currentVehicle']);
+            return $this->loadPerformanceAggregates($driver->fresh()->load(['user', 'depot', 'currentVehicle']));
         });
     }
 

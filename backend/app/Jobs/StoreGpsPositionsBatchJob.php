@@ -29,6 +29,10 @@ class StoreGpsPositionsBatchJob implements ShouldQueue
      *     lng: float,
      *     speed: float,
      *     heading: float,
+     *     fuel_level_pct: float|null,
+     *     engine_temp_c: float|null,
+     *     battery_volts: float|null,
+     *     tire_pressure_psi: float|null,
      *     recorded_at: string,
      *     created_at: string,
      *     updated_at: string

@@ -51,6 +51,10 @@ class VehiclePositionUpdated implements ShouldBroadcast
             'lng' => $this->position->lng,
             'speed' => $this->position->speed,
             'heading' => $this->position->heading,
+            'fuel_level_pct' => $this->position->fuel_level_pct,
+            'engine_temp_c' => $this->position->engine_temp_c,
+            'battery_volts' => $this->position->battery_volts,
+            'tire_pressure_psi' => $this->position->tire_pressure_psi,
             'recorded_at' => $this->position->recorded_at?->toIso8601String(),
             'shipment_progress_percent' => $this->shipmentProgressPercent,
         ];

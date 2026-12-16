@@ -89,6 +89,10 @@ class VehicleService
                 'lng' => $latest->lng,
                 'speed' => $latest->speed,
                 'heading' => $latest->heading,
+                'fuel_level_pct' => $latest->fuel_level_pct,
+                'engine_temp_c' => $latest->engine_temp_c,
+                'battery_volts' => $latest->battery_volts,
+                'tire_pressure_psi' => $latest->tire_pressure_psi,
                 'recorded_at' => $latest->recorded_at?->toIso8601String(),
             ] : null,
             'history' => $positions->map(fn ($pos) => [
@@ -96,6 +100,10 @@ class VehicleService
                 'lng' => $pos->lng,
                 'speed' => $pos->speed,
                 'heading' => $pos->heading,
+                'fuel_level_pct' => $pos->fuel_level_pct,
+                'engine_temp_c' => $pos->engine_temp_c,
+                'battery_volts' => $pos->battery_volts,
+                'tire_pressure_psi' => $pos->tire_pressure_psi,
                 'recorded_at' => $pos->recorded_at?->toIso8601String(),
             ])->all(),
         ];
