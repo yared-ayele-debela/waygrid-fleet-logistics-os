@@ -9,11 +9,13 @@ use App\Http\Requests\Settings\StoreNotificationRuleRequest;
 use App\Http\Requests\Settings\StoreUserRequest;
 use App\Http\Requests\Settings\UpdateCompanySettingRequest;
 use App\Http\Requests\Settings\UpdateDepotRequest;
+use App\Http\Requests\Settings\UpdateIntegrationRequest;
 use App\Http\Requests\Settings\UpdateNotificationRuleRequest;
 use App\Http\Requests\Settings\UpdateUserRequest;
 use App\Http\Requests\Settings\UpdateUserRoleRequest;
 use App\Http\Resources\CompanySettingResource;
 use App\Http\Resources\DepotResource;
+use App\Http\Resources\IntegrationResource;
 use App\Http\Resources\NotificationRuleResource;
 use App\Http\Resources\UserResource;
 use App\Models\Depot;
@@ -218,5 +220,37 @@ class SettingsController extends Controller
         $notificationRule->delete();
 
         return $this->noContentResponse();
+    }
+
+    // Third-Party Integrations (encrypted credentials + sync jobs)
+    public function integrationsIndex(Request $request): JsonResponse
+    {
+        abort_unless($request->user()->can(PermissionName::SettingsView->value), 403);
+
+        return $this->successResponse(
+            IntegrationResource::collection($this->settingsService->listIntegrations())
+        );
+    }
+
+    public function integrationsUpdate(UpdateIntegrationRequest $request, string $provider): JsonResponse
+    {
+        abort_unless($request->user()->can(PermissionName::SettingsManage->value), 403);
+
+        $updated = $this->settingsService->updateIntegration(
+            provider: $provider,
+            data: $request->validated(),
+            actor: $request->user(),
+        );
+
+        return $this->successResponse(new IntegrationResource($updated));
+    }
+
+    public function integrationsSync(Request $request, string $provider): JsonResponse
+    {
+        abort_unless($request->user()->can(PermissionName::SettingsManage->value), 403);
+
+        $integration = $this->settingsService->triggerIntegrationSync($provider, $request->user());
+
+        return $this->successResponse(new IntegrationResource($integration));
     }
 }

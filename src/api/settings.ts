@@ -9,6 +9,7 @@ import type {
   ApiAdminUser,
   ApiCompanySetting,
   ApiDepot,
+  ApiIntegration,
   ApiNotificationRule,
 } from '@/types/api';
 import {
@@ -25,11 +26,40 @@ import { mapApiDepot } from './vehicles';
 
 export interface IntegrationItem {
   id: string;
+  provider: string;
   name: string;
   category: string;
   description: string;
   connected: boolean;
+  endpointUrl: string | null;
+  hasApiKey: boolean;
+  apiKeyHint: string | null;
+  hasWebhookSecret: boolean;
+  webhookSecretHint: string | null;
+  settings: {
+    channel?: string;
+    organizationId?: string;
+    syncIntervalMinutes?: number;
+  };
   lastSync: string | null;
+  lastSyncedAt: string | null;
+  lastSyncStatus: 'queued' | 'syncing' | 'success' | 'failed' | null;
+  lastSyncMessage: string | null;
+  lastSyncRecords: number;
+}
+
+export interface UpdateIntegrationInput {
+  enabled: boolean;
+  endpointUrl?: string | null;
+  apiKey?: string;
+  webhookSecret?: string;
+  clearApiKey?: boolean;
+  clearWebhookSecret?: boolean;
+  settings?: {
+    channel?: string;
+    organizationId?: string;
+    syncIntervalMinutes?: number;
+  };
 }
 
 export interface UpdateUserInput {
@@ -63,13 +93,57 @@ const INTEGRATION_CATALOG: Array<{
   { key: 'slack_webhooks', name: 'Slack Operations Webhooks', category: 'Alerts & Dispatch', description: 'Route critical delay, overload, and CDL expiry alerts to ops channels.' },
 ];
 
+function mapApiIntegration(raw: ApiIntegration): IntegrationItem {
+  return {
+    id: raw.provider,
+    provider: raw.provider,
+    name: raw.name,
+    category: raw.category,
+    description: raw.description,
+    connected: Boolean(raw.enabled),
+    endpointUrl: raw.endpointUrl ?? null,
+    hasApiKey: Boolean(raw.hasApiKey),
+    apiKeyHint: raw.apiKeyHint ?? null,
+    hasWebhookSecret: Boolean(raw.hasWebhookSecret),
+    webhookSecretHint: raw.webhookSecretHint ?? null,
+    settings: {
+      channel: typeof raw.settings?.channel === 'string' ? raw.settings.channel : undefined,
+      organizationId:
+        typeof raw.settings?.organizationId === 'string' ? raw.settings.organizationId : undefined,
+      syncIntervalMinutes:
+        typeof raw.settings?.syncIntervalMinutes === 'number'
+          ? raw.settings.syncIntervalMinutes
+          : 30,
+    },
+    lastSync: raw.lastSyncedAt ?? null,
+    lastSyncedAt: raw.lastSyncedAt ?? null,
+    lastSyncStatus: raw.lastSyncStatus ?? null,
+    lastSyncMessage: raw.lastSyncMessage ?? null,
+    lastSyncRecords: Number(raw.lastSyncRecords ?? 0),
+  };
+}
+
 let mockIntegrations: IntegrationItem[] = INTEGRATION_CATALOG.map((c, idx) => ({
   id: c.key,
+  provider: c.key,
   name: c.name,
   category: c.category,
   description: c.description,
-  connected: idx < 3,
-  lastSync: idx < 3 ? '2 mins ago' : null,
+  connected: idx < 2,
+  endpointUrl: idx < 2 ? `https://api.waygrid-demo.test/hooks/${c.key}` : null,
+  hasApiKey: idx < 2,
+  apiKeyHint: idx < 2 ? '••••8421' : null,
+  hasWebhookSecret: idx === 0,
+  webhookSecretHint: idx === 0 ? '••••9102' : null,
+  settings:
+    c.key === 'slack_webhooks'
+      ? { channel: '#fleet-ops', syncIntervalMinutes: 15 }
+      : { organizationId: idx < 2 ? 'ORG-EU-01' : '', syncIntervalMinutes: 30 },
+  lastSync: idx < 2 ? new Date(Date.now() - 180_000).toISOString() : null,
+  lastSyncedAt: idx < 2 ? new Date(Date.now() - 180_000).toISOString() : null,
+  lastSyncStatus: idx < 2 ? 'success' : null,
+  lastSyncMessage: idx < 2 ? 'Synced 12 records (HTTP 200).' : null,
+  lastSyncRecords: idx < 2 ? 12 : 0,
 }));
 
 export const settingsApi = {
@@ -85,17 +159,19 @@ export const settingsApi = {
       }));
     }
 
-    const [compRes, depotsRes, usersRes, rulesRes] = await Promise.all([
+    const [compRes, depotsRes, usersRes, rulesRes, integrationsRes] = await Promise.all([
       apiClient.get<LaravelEnvelope<unknown>>('/settings/company'),
       apiClient.get<LaravelEnvelope<unknown[]>>('/depots', { params: { per_page: 100 } }),
       apiClient.get<LaravelEnvelope<unknown[]>>('/users', { params: { per_page: 100 } }),
       apiClient.get<LaravelEnvelope<unknown[]>>('/notification-rules', { params: { per_page: 100 } }),
+      apiClient.get<LaravelEnvelope<unknown[]>>('/integrations'),
     ]);
 
     const comp = toCamelCaseDeep<ApiCompanySetting>(compRes.data.data);
     const depots = toCamelCaseDeep<ApiDepot[]>(depotsRes.data.data ?? []).map(mapApiDepot);
     const usersRaw = toCamelCaseDeep<ApiAdminUser[]>(usersRes.data.data ?? []);
     const rulesRaw = toCamelCaseDeep<ApiNotificationRule[]>(rulesRes.data.data ?? []);
+    const integrationsRaw = toCamelCaseDeep<ApiIntegration[]>(integrationsRes.data.data ?? []);
 
     // Group backend per-channel notification rows into UI event rows
     const groupedRules = new Map<string, NotificationRule>();
@@ -115,8 +191,6 @@ export const settingsApi = {
       existing.enabled = existing.enabled || r.enabled;
       groupedRules.set(r.event, existing);
     }
-
-    const integrationsMap = comp.integrations ?? {};
 
     return {
       company: {
@@ -147,14 +221,7 @@ export const settingsApi = {
         };
       }),
       notificationRules: Array.from(groupedRules.values()),
-      integrations: INTEGRATION_CATALOG.map((item) => ({
-        id: item.key,
-        name: item.name,
-        category: item.category,
-        description: item.description,
-        connected: Boolean(integrationsMap[item.key]),
-        lastSync: integrationsMap[item.key] ? 'Synced live' : null,
-      })),
+      integrations: integrationsRaw.map(mapApiIntegration),
     };
   },
 
@@ -449,31 +516,94 @@ export const settingsApi = {
     return { deletedId: rule.id };
   },
 
-  /** PUT /api/v1/settings/company (toggles integration key) */
-  toggleIntegration: async (id: string): Promise<IntegrationItem> => {
+  /** PUT /api/v1/integrations/:provider (persists endpoint + encrypted credentials) */
+  updateIntegration: async (
+    provider: string,
+    input: UpdateIntegrationInput,
+  ): Promise<IntegrationItem> => {
     if (USE_MOCKS) {
       return mockRequest(() => {
-        const target = mockIntegrations.find((i) => i.id === id);
+        const target = mockIntegrations.find((i) => i.provider === provider);
         if (!target) throw new ApiError('Integration not found.', 404, 'NOT_FOUND');
-        target.connected = !target.connected;
-        target.lastSync = target.connected ? 'Just now' : null;
+        if (input.enabled && !input.endpointUrl?.trim()) {
+          throw new ApiError(
+            'An API or webhook endpoint URL is required to enable this integration.',
+            422,
+            'INTEGRATION_ENDPOINT_REQUIRED',
+            { endpoint_url: ['Provide a valid https:// endpoint URL before enabling.'] },
+          );
+        }
+        target.connected = input.enabled;
+        target.endpointUrl = input.endpointUrl?.trim() || null;
+        if (input.clearApiKey) {
+          target.hasApiKey = false;
+          target.apiKeyHint = null;
+        } else if (input.apiKey?.trim()) {
+          target.hasApiKey = true;
+          target.apiKeyHint = `••••${input.apiKey.trim().slice(-4)}`;
+        }
+        if (input.clearWebhookSecret) {
+          target.hasWebhookSecret = false;
+          target.webhookSecretHint = null;
+        } else if (input.webhookSecret?.trim()) {
+          target.hasWebhookSecret = true;
+          target.webhookSecretHint = `••••${input.webhookSecret.trim().slice(-4)}`;
+        }
+        if (input.settings) {
+          target.settings = { ...target.settings, ...input.settings };
+        }
         return target;
       });
     }
 
-    const current = await apiClient.get<LaravelEnvelope<unknown>>('/settings/company');
-    const comp = toCamelCaseDeep<ApiCompanySetting>(current.data.data);
-    const nextMap = { ...(comp.integrations ?? {}), [id]: !comp.integrations?.[id] };
-    await apiClient.put('/settings/company', { integrations: nextMap });
+    const res = await apiClient.put<LaravelEnvelope<unknown>>(`/integrations/${provider}`, {
+      enabled: input.enabled,
+      endpoint_url: input.endpointUrl?.trim() || null,
+      api_key: input.apiKey?.trim() || undefined,
+      webhook_secret: input.webhookSecret?.trim() || undefined,
+      clear_api_key: input.clearApiKey ?? false,
+      clear_webhook_secret: input.clearWebhookSecret ?? false,
+      settings: input.settings
+        ? {
+            channel: input.settings.channel,
+            organization_id: input.settings.organizationId,
+            sync_interval_minutes: input.settings.syncIntervalMinutes,
+          }
+        : undefined,
+    });
 
-    const meta = INTEGRATION_CATALOG.find((c) => c.key === id);
-    return {
-      id,
-      name: meta?.name ?? id,
-      category: meta?.category ?? 'Integration',
-      description: meta?.description ?? '',
-      connected: Boolean(nextMap[id]),
-      lastSync: nextMap[id] ? 'Just now' : null,
-    };
+    return mapApiIntegration(toCamelCaseDeep<ApiIntegration>(res.data.data));
+  },
+
+  /** POST /api/v1/integrations/:provider/sync (queues background sync job) */
+  syncIntegration: async (provider: string): Promise<IntegrationItem> => {
+    if (USE_MOCKS) {
+      return mockRequest(() => {
+        const target = mockIntegrations.find((i) => i.provider === provider);
+        if (!target) throw new ApiError('Integration not found.', 404, 'NOT_FOUND');
+        if (!target.connected || !target.endpointUrl) {
+          throw new ApiError(
+            'Enable this integration and configure an endpoint URL before syncing.',
+            422,
+            'INTEGRATION_NOT_CONFIGURED',
+          );
+        }
+        const now = new Date().toISOString();
+        target.lastSync = now;
+        target.lastSyncedAt = now;
+        target.lastSyncStatus = 'success';
+        target.lastSyncRecords = 14;
+        target.lastSyncMessage = 'Synced 14 records (HTTP 200).';
+        return target;
+      });
+    }
+
+    const res = await apiClient.post<LaravelEnvelope<unknown>>(`/integrations/${provider}/sync`);
+    return mapApiIntegration(toCamelCaseDeep<ApiIntegration>(res.data.data));
+  },
+
+  /** Legacy toggle helper (disables an integration cleanly) */
+  toggleIntegration: async (id: string): Promise<IntegrationItem> => {
+    return settingsApi.updateIntegration(id, { enabled: false });
   },
 };

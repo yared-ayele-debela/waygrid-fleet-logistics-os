@@ -1,5 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { settingsApi, type UpdateUserInput } from '@/api/settings';
+import {
+  settingsApi,
+  type UpdateIntegrationInput,
+  type UpdateUserInput,
+} from '@/api/settings';
 import type { CompanySettings, Depot, NotificationRule, UserRole } from '@/types';
 
 export const settingsKeys = {
@@ -127,6 +131,32 @@ export function useDeleteNotificationRule() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (rule: NotificationRule) => settingsApi.deleteNotificationRule(rule),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: settingsKeys.all });
+    },
+  });
+}
+
+export function useUpdateIntegration() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      provider,
+      input,
+    }: {
+      provider: string;
+      input: UpdateIntegrationInput;
+    }) => settingsApi.updateIntegration(provider, input),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: settingsKeys.all });
+    },
+  });
+}
+
+export function useSyncIntegration() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (provider: string) => settingsApi.syncIntegration(provider),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: settingsKeys.all });
     },

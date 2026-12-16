@@ -6,14 +6,19 @@ import {
   Bell,
   Building2,
   Edit3,
+  KeyRound,
   MapPin,
   Plug,
   Plus,
+  RefreshCw,
   Save,
+  Settings2,
+  ShieldCheck,
   Trash2,
   Users,
 } from 'lucide-react';
 import { applyLaravelValidationErrors } from '@/api/errors';
+import type { IntegrationItem } from '@/api/settings';
 import {
   useAddDepot,
   useDeleteDepot,
@@ -21,9 +26,10 @@ import {
   useDeleteUser,
   useInviteUser,
   useSettings,
-  useToggleIntegration,
+  useSyncIntegration,
   useUpdateCompanySettings,
   useUpdateDepot,
+  useUpdateIntegration,
   useUpdateNotificationRule,
   useUpdateUser,
   useUpdateUserRole,
@@ -40,6 +46,7 @@ import type { CompanySettings, Depot, NotificationRule, User, UserRole } from '@
 import { ROLE_LABELS } from '@/config/permissions';
 import { useAuthStore } from '@/stores/useAuthStore';
 import { useUIStore } from '@/stores/useUIStore';
+import { formatRelativeTime } from '@/lib/format';
 import { cn } from '@/lib/cn';
 
 type SettingsTab = 'company' | 'depots' | 'users' | 'notifications' | 'integrations';
@@ -79,8 +86,31 @@ const userFormSchema = z.object({
     }),
 });
 
+const integrationSchema = z
+  .object({
+    enabled: z.boolean(),
+    endpointUrl: z
+      .string()
+      .trim()
+      .refine((v) => v === '' || /^https?:\/\/.+/.test(v), {
+        message: 'Enter a valid http:// or https:// URL',
+      }),
+    apiKey: z.string(),
+    webhookSecret: z.string(),
+    clearApiKey: z.boolean().optional(),
+    clearWebhookSecret: z.boolean().optional(),
+    channel: z.string().optional(),
+    organizationId: z.string().optional(),
+    syncIntervalMinutes: z.coerce.number().int().min(5, 'Min 5 min').max(1440, 'Max 1440 min'),
+  })
+  .refine((v) => !v.enabled || v.endpointUrl.length > 0, {
+    path: ['endpointUrl'],
+    message: 'Endpoint URL is required when enabling this integration',
+  });
+
 type DepotFormValues = z.infer<typeof depotSchema>;
 type UserFormValues = z.infer<typeof userFormSchema>;
+type IntegrationFormValues = z.infer<typeof integrationSchema>;
 
 const DEFAULT_DEPOT_VALUES: DepotFormValues = {
   name: 'Antwerp Port Cross-Dock',
@@ -113,6 +143,10 @@ export function SettingsPage() {
   // Notification rule delete state
   const [deletingRule, setDeletingRule] = useState<NotificationRule | null>(null);
 
+  // Integration configure & sync state
+  const [configuringIntegration, setConfiguringIntegration] = useState<IntegrationItem | null>(null);
+  const [syncingProvider, setSyncingProvider] = useState<string | null>(null);
+
   const settingsQuery = useSettings();
   const companyMutation = useUpdateCompanySettings();
   const addDepotMutation = useAddDepot();
@@ -124,7 +158,8 @@ export function SettingsPage() {
   const deleteUserMutation = useDeleteUser();
   const ruleMutation = useUpdateNotificationRule();
   const deleteRuleMutation = useDeleteNotificationRule();
-  const integrationMutation = useToggleIntegration();
+  const updateIntegrationMutation = useUpdateIntegration();
+  const syncIntegrationMutation = useSyncIntegration();
 
   const companyForm = useForm<CompanySettings>({
     resolver: zodResolver(companySchema),
@@ -143,6 +178,21 @@ export function SettingsPage() {
       role: 'dispatcher',
       depotId: '',
       password: '',
+    },
+  });
+
+  const integrationForm = useForm<IntegrationFormValues>({
+    resolver: zodResolver(integrationSchema),
+    defaultValues: {
+      enabled: false,
+      endpointUrl: '',
+      apiKey: '',
+      webhookSecret: '',
+      clearApiKey: false,
+      clearWebhookSecret: false,
+      channel: '#fleet-ops',
+      organizationId: '',
+      syncIntervalMinutes: 30,
     },
   });
 
@@ -176,6 +226,105 @@ export function SettingsPage() {
       applyLaravelValidationErrors(activeUserError, userForm.setError);
     }
   }, [activeUserError, userForm.setError]);
+
+  useEffect(() => {
+    if (updateIntegrationMutation.error) {
+      applyLaravelValidationErrors(updateIntegrationMutation.error, integrationForm.setError, {
+        endpoint_url: 'endpointUrl',
+        api_key: 'apiKey',
+        webhook_secret: 'webhookSecret',
+      });
+    }
+  }, [updateIntegrationMutation.error, integrationForm.setError]);
+
+  const openConfigureIntegrationModal = (intg: IntegrationItem) => {
+    setConfiguringIntegration(intg);
+    updateIntegrationMutation.reset();
+    integrationForm.reset({
+      enabled: intg.connected,
+      endpointUrl: intg.endpointUrl ?? '',
+      apiKey: '',
+      webhookSecret: '',
+      clearApiKey: false,
+      clearWebhookSecret: false,
+      channel: intg.settings.channel ?? '#fleet-ops',
+      organizationId: intg.settings.organizationId ?? '',
+      syncIntervalMinutes: intg.settings.syncIntervalMinutes ?? 30,
+    });
+  };
+
+  const handleSaveIntegration = (values: IntegrationFormValues) => {
+    if (!configuringIntegration) return;
+    const provider = configuringIntegration.provider;
+
+    updateIntegrationMutation.mutate(
+      {
+        provider,
+        input: {
+          enabled: values.enabled,
+          endpointUrl: values.endpointUrl || null,
+          apiKey: values.apiKey || undefined,
+          webhookSecret: values.webhookSecret || undefined,
+          clearApiKey: values.clearApiKey,
+          clearWebhookSecret: values.clearWebhookSecret,
+          settings:
+            provider === 'slack_webhooks'
+              ? {
+                  channel: values.channel?.trim() || '#fleet-ops',
+                  syncIntervalMinutes: values.syncIntervalMinutes,
+                }
+              : {
+                  organizationId: values.organizationId?.trim() || '',
+                  syncIntervalMinutes: values.syncIntervalMinutes,
+                },
+        },
+      },
+      {
+        onSuccess: (updated) => {
+          setConfiguringIntegration(null);
+          addToast({
+            title: `${updated.name} saved`,
+            description: updated.connected
+              ? 'Credentials encrypted at rest and integration enabled.'
+              : 'Integration settings saved (currently disabled).',
+            variant: 'success',
+          });
+        },
+        onError: (err) => {
+          addToast({
+            title: 'Failed to save integration',
+            description: err instanceof Error ? err.message : 'Check fields and retry.',
+            variant: 'error',
+          });
+        },
+      },
+    );
+  };
+
+  const handleSyncIntegration = (intg: IntegrationItem) => {
+    setSyncingProvider(intg.provider);
+    syncIntegrationMutation.mutate(intg.provider, {
+      onSuccess: (updated) => {
+        setSyncingProvider(null);
+        addToast({
+          title:
+            updated.lastSyncStatus === 'failed'
+              ? `${updated.name} sync failed`
+              : `${updated.name} sync ${updated.lastSyncStatus === 'queued' ? 'queued' : 'completed'}`,
+          description: updated.lastSyncMessage ?? 'Background sync job dispatched.',
+          variant: updated.lastSyncStatus === 'failed' ? 'error' : 'success',
+        });
+      },
+      onError: (err) => {
+        setSyncingProvider(null);
+        addToast({
+          title: `Unable to sync ${intg.name}`,
+          description: err instanceof Error ? err.message : 'Please check integration configuration.',
+          variant: 'error',
+        });
+      },
+    });
+  };
 
   const openCreateDepotModal = () => {
     setEditingDepot(null);
@@ -839,51 +988,115 @@ export function SettingsPage() {
 
       {/* 5. INTEGRATIONS */}
       {tab === 'integrations' && (
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
-          {integrations.map((intg) => (
-            <div key={intg.id} className="haulora-card flex flex-col justify-between p-5 space-y-4">
-              <div>
-                <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <span className="text-[11px] font-semibold uppercase tracking-wider text-brand-600">
-                      {intg.category}
-                    </span>
-                    <h3 className="mt-0.5 text-sm font-bold text-ink">{intg.name}</h3>
-                  </div>
-                  <StatusBadge
-                    label={intg.connected ? 'Connected' : 'Available'}
-                    variant={intg.connected ? 'success' : 'neutral'}
-                  />
-                </div>
-                <p className="mt-2 text-xs text-muted">{intg.description}</p>
-              </div>
+        <div className="space-y-4">
+          <div className="rounded-2xl border border-brand-200/80 bg-brand-50/60 px-4 py-3 text-xs text-brand-900 dark:border-brand-900/70 dark:bg-brand-950/30 dark:text-brand-200 flex items-center gap-2.5">
+            <ShieldCheck className="h-4 w-4 shrink-0 text-brand-600 dark:text-brand-400" />
+            <span>
+              API keys and webhook signing secrets are encrypted at rest via Laravel&apos;s{' '}
+              <code className="font-mono font-semibold">encrypted</code> cast and never returned in plaintext. Outbound sync requests include HMAC-SHA256 signatures when configured.
+            </span>
+          </div>
 
-              <div className="flex items-center justify-between border-t border-border pt-3">
-                <span className="text-[11px] text-muted">
-                  {intg.lastSync ? `Synced ${intg.lastSync}` : 'Not configured'}
-                </span>
-                <button
-                  type="button"
-                  onClick={() =>
-                    integrationMutation.mutate(intg.id, {
-                      onSuccess: (updated) =>
-                        addToast({
-                          title: `${updated.name} ${updated.connected ? 'connected' : 'disconnected'}`,
-                          variant: updated.connected ? 'success' : 'info',
-                        }),
-                    })
-                  }
-                  className={
-                    intg.connected
-                      ? 'haulora-btn-secondary py-1 text-xs'
-                      : 'haulora-btn-primary py-1 text-xs'
-                  }
-                >
-                  {intg.connected ? 'Disconnect' : 'Connect'}
-                </button>
-              </div>
-            </div>
-          ))}
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+            {integrations.map((intg) => {
+              const isSyncing =
+                syncingProvider === intg.provider ||
+                intg.lastSyncStatus === 'queued' ||
+                intg.lastSyncStatus === 'syncing';
+
+              return (
+                <div key={intg.id} className="haulora-card flex flex-col justify-between p-5 space-y-4">
+                  <div className="space-y-2.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <span className="text-[11px] font-semibold uppercase tracking-wider text-brand-600">
+                          {intg.category}
+                        </span>
+                        <h3 className="mt-0.5 text-sm font-bold text-ink">{intg.name}</h3>
+                      </div>
+                      <StatusBadge
+                        label={intg.connected ? 'Connected' : 'Disabled'}
+                        variant={intg.connected ? 'success' : 'neutral'}
+                      />
+                    </div>
+                    <p className="text-xs text-muted">{intg.description}</p>
+
+                    <div className="space-y-1 rounded-xl border border-border/70 bg-subtle/40 px-3 py-2 text-[11px]">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-muted">Endpoint</span>
+                        <span className="truncate max-w-[190px] font-mono text-ink" title={intg.endpointUrl ?? undefined}>
+                          {intg.endpointUrl ?? 'Not configured'}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-muted">API Key</span>
+                        <span className="inline-flex items-center gap-1 font-mono text-ink">
+                          {intg.hasApiKey ? (
+                            <>
+                              <KeyRound className="h-3 w-3 text-lime-600" />
+                              {intg.apiKeyHint ?? 'Encrypted'}
+                            </>
+                          ) : (
+                            <span className="text-muted">None</span>
+                          )}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-muted">Webhook HMAC</span>
+                        <span className="font-mono text-ink">
+                          {intg.hasWebhookSecret ? intg.webhookSecretHint ?? 'Encrypted' : <span className="text-muted">None</span>}
+                        </span>
+                      </div>
+                    </div>
+
+                    {intg.lastSyncMessage && (
+                      <p
+                        className={cn(
+                          'text-[11px]',
+                          intg.lastSyncStatus === 'failed' ? 'text-rose-600 dark:text-rose-400' : 'text-muted',
+                        )}
+                      >
+                        {intg.lastSyncMessage}
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 border-t border-border pt-3">
+                    <span className="text-[11px] text-muted">
+                      {intg.lastSyncedAt
+                        ? `Synced ${formatRelativeTime(intg.lastSyncedAt)}`
+                        : 'Never synced'}
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      {intg.connected && intg.endpointUrl && (
+                        <button
+                          type="button"
+                          disabled={isSyncing}
+                          onClick={() => handleSyncIntegration(intg)}
+                          className="haulora-btn-secondary py-1 px-2.5 text-xs"
+                        >
+                          <RefreshCw className={cn('h-3 w-3', isSyncing && 'animate-spin')} />
+                          {isSyncing ? 'Syncing...' : 'Sync Now'}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => openConfigureIntegrationModal(intg)}
+                        className={
+                          intg.connected
+                            ? 'haulora-btn-secondary py-1 px-3 text-xs'
+                            : 'haulora-btn-primary py-1 px-3 text-xs'
+                        }
+                      >
+                        <Settings2 className="h-3 w-3" />
+                        Configure
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         </div>
       )}
 
@@ -1131,6 +1344,179 @@ export function SettingsPage() {
         description={`This revokes workspace access for ${deletingUser?.email ?? 'this account'} and deletes their user profile.`}
         confirmLabel="Delete User"
       />
+
+      {/* Configure Integration Credentials Modal */}
+      <Modal
+        open={Boolean(configuringIntegration)}
+        onClose={() => setConfiguringIntegration(null)}
+        title={`Configure ${configuringIntegration?.name ?? 'Integration'}`}
+        description="Endpoint URL and encrypted API / webhook credentials for background sync jobs."
+        size="md"
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => setConfiguringIntegration(null)}
+              className="haulora-btn-secondary"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              form="integration-form"
+              disabled={updateIntegrationMutation.isPending}
+              className="haulora-btn-primary"
+            >
+              <Save className="h-4 w-4" />
+              {updateIntegrationMutation.isPending ? 'Encrypting & Saving...' : 'Save Integration'}
+            </button>
+          </>
+        }
+      >
+        <form
+          id="integration-form"
+          onSubmit={integrationForm.handleSubmit(handleSaveIntegration)}
+          className="space-y-4"
+        >
+          <label className="flex items-center justify-between rounded-xl border border-border bg-subtle/40 px-3.5 py-2.5 text-xs font-semibold text-ink">
+            <span>Enable Integration &amp; Scheduled Syncs</span>
+            <input
+              type="checkbox"
+              {...integrationForm.register('enabled')}
+              className="h-4 w-4 rounded border-border text-brand-600 focus:ring-brand-500"
+            />
+          </label>
+
+          <div>
+            <label className="block text-xs font-semibold text-ink">
+              API / Webhook Endpoint URL *
+            </label>
+            <input
+              type="url"
+              placeholder={
+                configuringIntegration?.provider === 'slack_webhooks'
+                  ? 'https://hooks.slack.com/services/T000/B000/XXXX'
+                  : 'https://api.provider.com/v1/waygrid/sync'
+              }
+              {...integrationForm.register('endpointUrl')}
+              className="haulora-input mt-1 font-mono text-xs"
+            />
+            {integrationForm.formState.errors.endpointUrl && (
+              <p className="mt-1 text-xs text-rose-600">
+                {integrationForm.formState.errors.endpointUrl.message}
+              </p>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div>
+              <label className="block text-xs font-semibold text-ink">
+                API Key / Bearer Token{' '}
+                {configuringIntegration?.hasApiKey && (
+                  <span className="font-mono font-normal text-lime-700 dark:text-lime-400">
+                    ({configuringIntegration.apiKeyHint})
+                  </span>
+                )}
+              </label>
+              <input
+                type="password"
+                autoComplete="new-password"
+                placeholder={
+                  configuringIntegration?.hasApiKey
+                    ? 'Leave blank to keep stored key'
+                    : 'Enter API key or token'
+                }
+                {...integrationForm.register('apiKey')}
+                className="haulora-input mt-1 font-mono text-xs"
+              />
+              {configuringIntegration?.hasApiKey && (
+                <label className="mt-1.5 inline-flex items-center gap-1.5 text-[11px] text-muted">
+                  <input
+                    type="checkbox"
+                    {...integrationForm.register('clearApiKey')}
+                    className="rounded border-border text-rose-600 focus:ring-rose-500"
+                  />
+                  Remove stored API key
+                </label>
+              )}
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-ink">
+                Webhook Signing Secret{' '}
+                {configuringIntegration?.hasWebhookSecret && (
+                  <span className="font-mono font-normal text-lime-700 dark:text-lime-400">
+                    ({configuringIntegration.webhookSecretHint})
+                  </span>
+                )}
+              </label>
+              <input
+                type="password"
+                autoComplete="new-password"
+                placeholder={
+                  configuringIntegration?.hasWebhookSecret
+                    ? 'Leave blank to keep stored secret'
+                    : 'Optional HMAC-SHA256 secret'
+                }
+                {...integrationForm.register('webhookSecret')}
+                className="haulora-input mt-1 font-mono text-xs"
+              />
+              {configuringIntegration?.hasWebhookSecret && (
+                <label className="mt-1.5 inline-flex items-center gap-1.5 text-[11px] text-muted">
+                  <input
+                    type="checkbox"
+                    {...integrationForm.register('clearWebhookSecret')}
+                    className="rounded border-border text-rose-600 focus:ring-rose-500"
+                  />
+                  Remove stored secret
+                </label>
+              )}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            {configuringIntegration?.provider === 'slack_webhooks' ? (
+              <div>
+                <label className="block text-xs font-semibold text-ink">Target Slack Channel</label>
+                <input
+                  placeholder="#fleet-ops"
+                  {...integrationForm.register('channel')}
+                  className="haulora-input mt-1 text-xs"
+                />
+              </div>
+            ) : (
+              <div>
+                <label className="block text-xs font-semibold text-ink">
+                  Organization / Account ID
+                </label>
+                <input
+                  placeholder="e.g. ORG-EU-01"
+                  {...integrationForm.register('organizationId')}
+                  className="haulora-input mt-1 text-xs"
+                />
+              </div>
+            )}
+
+            <div>
+              <label className="block text-xs font-semibold text-ink">
+                Sync Interval (minutes)
+              </label>
+              <input
+                type="number"
+                min={5}
+                max={1440}
+                {...integrationForm.register('syncIntervalMinutes')}
+                className="haulora-input mt-1 text-xs"
+              />
+              {integrationForm.formState.errors.syncIntervalMinutes && (
+                <p className="mt-1 text-xs text-rose-600">
+                  {integrationForm.formState.errors.syncIntervalMinutes.message}
+                </p>
+              )}
+            </div>
+          </div>
+        </form>
+      </Modal>
 
       {/* Delete Notification Rule Confirmation */}
       <ConfirmDialog

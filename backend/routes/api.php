@@ -243,5 +243,9 @@ Route::prefix('v1')->group(function (): void {
         Route::get('/notification-rules/{notification_rule}', [SettingsController::class, 'notificationRulesShow']);
         Route::put('/notification-rules/{notification_rule}', [SettingsController::class, 'notificationRulesUpdate']);
         Route::delete('/notification-rules/{notification_rule}', [SettingsController::class, 'notificationRulesDestroy']);
+
+        Route::get('/integrations', [SettingsController::class, 'integrationsIndex']);
+        Route::put('/integrations/{provider}', [SettingsController::class, 'integrationsUpdate']);
+        Route::post('/integrations/{provider}/sync', [SettingsController::class, 'integrationsSync']);
     });
 });
