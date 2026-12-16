@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   Clock,
   Package,
+  RefreshCw,
   Scale,
   Search,
   Snowflake,
@@ -16,6 +17,7 @@ import { useAllVehicles } from '@/features/vehicles/hooks';
 import { useShipments } from '@/features/shipments/hooks';
 import {
   useAssignUnitToBay,
+  useFleetGantt,
   useSaveLoadPlan,
   useVehicleLoadPlan,
 } from '@/features/loadPlanning/hooks';
@@ -26,11 +28,22 @@ import {
   SkeletonChart,
   StatusBadge,
   TruckBayView,
+  type GanttBar,
   type GanttRow,
 } from '@/components/shared';
 import { useUIStore } from '@/stores/useUIStore';
 import { formatWeight } from '@/lib/format';
 import { cn } from '@/lib/cn';
+
+type GanttWindowMode = 'today' | '7d' | '14d';
+
+function mapGanttVariant(shipmentStatus: string, barStatus: string): NonNullable<GanttBar['variant']> {
+  if (shipmentStatus === 'delivered' || barStatus === 'completed') return 'lime';
+  if (shipmentStatus === 'delayed') return 'rose';
+  if (shipmentStatus === 'loading') return 'sky';
+  if (shipmentStatus === 'scheduled' || barStatus === 'scheduled') return 'amber';
+  return 'brand';
+}
 
 export function TrucksManagementPage() {
   const navigate = useNavigate();
@@ -39,6 +52,7 @@ export function TrucksManagementPage() {
   const [selectedVehicleId, setSelectedVehicleId] = useState<string>('');
   const [selectedBayId, setSelectedBayId] = useState<string | null>(null);
   const [unitSearch, setUnitSearch] = useState('');
+  const [ganttWindow, setGanttWindow] = useState<GanttWindowMode>('7d');
 
   const vehiclesQuery = useAllVehicles();
   const shipmentsQuery = useShipments();
@@ -84,6 +98,10 @@ export function TrucksManagementPage() {
     let overloadedBays = 0;
     let loadedUnitsCount = 0;
 
+    const maxCol = plan.bays.reduce((max, b) => Math.max(max, b.col), 0);
+    const cols = Math.max(1, plan.layout?.cols ?? maxCol + 1);
+    const colMid = (cols - 1) / 2;
+
     for (const bay of plan.bays) {
       const bayKg = bay.unitIds.reduce(
         (sum, id) => sum + (plan.unitsById[id]?.weightKg ?? 0),
@@ -91,7 +109,7 @@ export function TrucksManagementPage() {
       );
       loadedUnitsCount += bay.unitIds.length;
       if (bayKg > bay.maxWeightKg) overloadedBays += 1;
-      if (bay.col < 3) rearKg += bayKg;
+      if (bay.col <= colMid) rearKg += bayKg;
       else frontKg += bayKg;
     }
 
@@ -165,38 +183,80 @@ export function TrucksManagementPage() {
     };
   }, [shipmentsQuery.data]);
 
+  const ganttTrucks = useMemo(() => heavyTrucks.slice(0, 6), [heavyTrucks]);
+  const ganttTruckIds = useMemo(() => ganttTrucks.map((t) => t.id), [ganttTrucks]);
+
+  const ganttRange = useMemo(() => {
+    const now = new Date();
+    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
+
+    if (ganttWindow === 'today') {
+      const from = new Date(startOfToday.getTime());
+      const to = new Date(startOfToday.getTime() + 24 * 3_600_000 - 1);
+      const currentHour = now.getHours() + now.getMinutes() / 60;
+      return {
+        fromIso: from.toISOString(),
+        toIso: to.toISOString(),
+        originMs: startOfToday.getTime(),
+        startHour: 6,
+        endHour: 22,
+        currentHour,
+        columnLabels: undefined as string[] | undefined,
+        subtitle: "Today's loading & corridor windows (06:00 – 22:00) from /vehicles/{id}/gantt",
+      };
+    }
+
+    const daysBefore = ganttWindow === '7d' ? 1 : 3;
+    const totalDays = ganttWindow === '7d' ? 7 : 14;
+    const windowStart = new Date(startOfToday.getTime() - daysBefore * 86_400_000);
+    const windowEnd = new Date(windowStart.getTime() + totalDays * 86_400_000 - 1);
+    const fmt = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric' });
+    const columnLabels = Array.from({ length: totalDays }, (_, idx) =>
+      fmt.format(new Date(windowStart.getTime() + idx * 86_400_000)),
+    );
+    const currentHour = (now.getTime() - windowStart.getTime()) / 3_600_000;
+
+    return {
+      fromIso: windowStart.toISOString(),
+      toIso: windowEnd.toISOString(),
+      originMs: windowStart.getTime(),
+      startHour: 0,
+      endHour: totalDays * 24,
+      currentHour,
+      columnLabels,
+      subtitle: `${totalDays}-day live corridor schedule from GET /api/v1/vehicles/{id}/gantt`,
+    };
+  }, [ganttWindow]);
+
+  const fleetGantt = useFleetGantt(ganttTruckIds, {
+    from: ganttRange.fromIso,
+    to: ganttRange.toIso,
+  });
+
   const ganttRows: GanttRow[] = useMemo(() => {
-    const shipments = shipmentsQuery.data ?? [];
-    return heavyTrucks.slice(0, 6).map((truck, idx) => {
-      const truckShipments = shipments.filter((s) => s.vehicleId === truck.id).slice(0, 2);
-      const bars =
-        truckShipments.length > 0
-          ? truckShipments.map((s, bIdx) => ({
-              id: s.id,
-              label: `${s.reference} • ${s.origin.city} → ${s.destination.city}`,
-              sublabel: `${formatWeight(s.weightKg)}`,
-              startHour: 6.5 + bIdx * 7 + (idx % 3),
-              durationHours: 4.5 + (bIdx % 2) * 1.5,
-              variant: (s.status === 'delivered'
-                ? 'lime'
-                : s.status === 'delayed'
-                  ? 'rose'
-                  : s.status === 'loading'
-                    ? 'sky'
-                    : 'brand') as 'lime' | 'rose' | 'sky' | 'brand',
-              progressPct: s.progressPct,
-            }))
-          : [
-              {
-                id: `slot-${truck.id}`,
-                label: `Dock Staging • ${truck.depotName.split(' ')[0]}`,
-                sublabel: 'Ready for dispatch',
-                startHour: 8 + (idx % 4),
-                durationHours: 4,
-                variant: 'amber' as const,
-                progressPct: 35,
-              },
-            ];
+    return ganttTrucks.map((truck) => {
+      const apiBars = fleetGantt.barsByVehicleId[truck.id] ?? [];
+      const bars: GanttBar[] = apiBars
+        .map((bar): GanttBar | null => {
+          if (!bar.start || !bar.end) return null;
+          const startMs = new Date(bar.start).getTime();
+          const endMs = new Date(bar.end).getTime();
+          if (Number.isNaN(startMs) || Number.isNaN(endMs) || endMs <= startMs) return null;
+
+          const startHour = (startMs - ganttRange.originMs) / 3_600_000;
+          const durationHours = Math.max(1, (endMs - startMs) / 3_600_000);
+
+          return {
+            id: String(bar.id),
+            label: `${bar.reference} • ${bar.label}`,
+            sublabel: bar.customer ?? bar.shipmentStatus.replace(/_/g, ' '),
+            startHour,
+            durationHours,
+            variant: mapGanttVariant(bar.shipmentStatus, bar.status),
+            progressPct: bar.progressPercent,
+          };
+        })
+        .filter((b): b is GanttBar => b !== null);
 
       return {
         id: truck.id,
@@ -205,7 +265,7 @@ export function TrucksManagementPage() {
         bars,
       };
     });
-  }, [heavyTrucks, shipmentsQuery.data]);
+  }, [ganttTrucks, fleetGantt.barsByVehicleId, ganttRange.originMs]);
 
   if (vehiclesQuery.isLoading || planQuery.isLoading) {
     return (
@@ -281,6 +341,9 @@ export function TrucksManagementPage() {
           <TruckBayView
             vehiclePlate={activeVehicle.plate}
             vehicleModel={`${activeVehicle.make} ${activeVehicle.model} • ${activeVehicle.type}`}
+            layoutName={plan.layout?.name}
+            layoutRows={plan.layout?.rows}
+            layoutCols={plan.layout?.cols}
             bays={plan.bays}
             unitsById={plan.unitsById}
             selectedBayId={selectedBayId}
@@ -534,26 +597,69 @@ export function TrucksManagementPage() {
 
         {/* Gantt Chart */}
         <div className="xl:col-span-7 space-y-3">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 className="text-base font-semibold text-ink">Fleet Bay &amp; Transit Gantt</h2>
               <p className="text-xs text-muted">
-                Today&apos;s loading &amp; corridor windows (06:00 – 22:00) — click any bar to inspect shipment
+                {ganttRange.subtitle} — click any bar to inspect shipment
               </p>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <div className="inline-flex items-center rounded-full border border-border bg-subtle p-0.5 text-[11px] font-semibold">
+                {(
+                  [
+                    { id: 'today', label: 'Today' },
+                    { id: '7d', label: '7 Days' },
+                    { id: '14d', label: '14 Days' },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setGanttWindow(opt.id)}
+                    className={cn(
+                      'rounded-full px-2.5 py-1 transition-colors',
+                      ganttWindow === opt.id
+                        ? 'bg-brand-600 text-white shadow-sm'
+                        : 'text-muted hover:text-ink',
+                    )}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                disabled={fleetGantt.isFetching}
+                onClick={() => void fleetGantt.refetchAll()}
+                aria-label="Refresh Gantt schedule"
+                title="Refresh Gantt schedule"
+                className="haulora-btn-secondary p-1.5"
+              >
+                <RefreshCw
+                  className={cn('h-3.5 w-3.5', fleetGantt.isFetching && 'animate-spin')}
+                />
+              </button>
             </div>
           </div>
 
-          <GanttChart
-            rows={ganttRows}
-            startHour={6}
-            endHour={22}
-            currentHour={13.5}
-            onBarClick={(bar) => {
-              if (!bar.id.startsWith('slot-')) {
-                navigate(`/transportations/${bar.id}`);
-              }
-            }}
-          />
+          {fleetGantt.isLoading ? (
+            <SkeletonChart heightClass="h-64" />
+          ) : (
+            <GanttChart
+              rows={ganttRows}
+              startHour={ganttRange.startHour}
+              endHour={ganttRange.endHour}
+              currentHour={ganttRange.currentHour}
+              columnLabels={ganttRange.columnLabels}
+              onBarClick={(bar) => {
+                if (!bar.id.startsWith('slot-')) {
+                  navigate(`/transportations/${bar.id}`);
+                }
+              }}
+            />
+          )}
         </div>
       </div>
     </div>

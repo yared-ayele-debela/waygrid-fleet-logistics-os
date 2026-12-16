@@ -91,6 +91,10 @@ class LoadPlanningService
             'active_load_plan_id' => $activePlan?->id,
             'active_load_plan_public_id' => $activePlan?->public_id,
             'active_load_plan_code' => $activePlan?->code,
+            'active_load_plan_status' => $activePlan?->status instanceof LoadPlanStatus
+                ? $activePlan->status->value
+                : $activePlan?->status,
+            'active_load_plan_loaded_at' => $activePlan?->loaded_at?->toIso8601String(),
             'bays' => $bays,
         ];
     }

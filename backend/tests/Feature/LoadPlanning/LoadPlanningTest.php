@@ -108,6 +108,8 @@ it('calculates bay grid, weight balance, duplicates, clears, marks loaded with a
     $this->getJson("/api/v1/vehicles/{$vehicle->public_id}/bays")
         ->assertOk()
         ->assertJsonCount(8, 'data.bays')
+        ->assertJsonPath('data.active_load_plan_status', 'planning')
+        ->assertJsonPath('data.active_load_plan_loaded_at', null)
         ->assertJsonPath('data.bays.0.state', 'occupied')
         ->assertJsonPath('data.bays.0.route_code', 'SLO_BERLIN')
         ->assertJsonPath('data.bays.1.state', 'available');
@@ -133,6 +135,12 @@ it('calculates bay grid, weight balance, duplicates, clears, marks loaded with a
     $this->postJson("/api/v1/load-plans/{$plan->public_id}/mark-loaded")
         ->assertOk()
         ->assertJsonPath('data.status', 'loaded');
+
+    // Vehicle bay grid now reflects loaded status and loaded_at timestamp
+    $baysAfterLoad = $this->getJson("/api/v1/vehicles/{$vehicle->public_id}/bays")
+        ->assertOk()
+        ->assertJsonPath('data.active_load_plan_status', 'loaded');
+    expect($baysAfterLoad->json('data.active_load_plan_loaded_at'))->not->toBeNull();
 
     expect($unit1->fresh()->status)->toBe('loaded')
         ->and($shipment->fresh()->status->value)->toBe('loading')

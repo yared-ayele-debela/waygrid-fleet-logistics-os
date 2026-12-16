@@ -7,6 +7,9 @@ import { formatWeight } from '@/lib/format';
 export interface TruckBayViewProps {
   vehiclePlate: string;
   vehicleModel?: string;
+  layoutName?: string;
+  layoutRows?: number;
+  layoutCols?: number;
   bays: TruckBay[];
   unitsById: Record<string, FreightUnit>;
   selectedBayId?: string | null;
@@ -20,6 +23,9 @@ export interface TruckBayViewProps {
 export function TruckBayView({
   vehiclePlate,
   vehicleModel = 'Volvo FH16 Aero • 13.6m Curtain-Sider',
+  layoutName,
+  layoutRows,
+  layoutCols,
   bays,
   unitsById,
   selectedBayId,
@@ -31,8 +37,25 @@ export function TruckBayView({
 }: TruckBayViewProps) {
   const [dragOverBayId, setDragOverBayId] = useState<string | null>(null);
 
-  const row0 = bays.filter((b) => b.row === 0).sort((a, b) => a.col - b.col);
-  const row1 = bays.filter((b) => b.row === 1).sort((a, b) => a.col - b.col);
+  const baysByRow = new Map<number, TruckBay[]>();
+  let maxRowIndex = -1;
+  let maxColIndex = -1;
+  for (const bay of bays) {
+    if (bay.row > maxRowIndex) maxRowIndex = bay.row;
+    if (bay.col > maxColIndex) maxColIndex = bay.col;
+    const list = baysByRow.get(bay.row);
+    if (list) list.push(bay);
+    else baysByRow.set(bay.row, [bay]);
+  }
+
+  const rowCount = Math.max(layoutRows ?? 0, maxRowIndex + 1, 1);
+  const colCount = Math.max(layoutCols ?? 0, maxColIndex + 1, 1);
+
+  const bayRows = Array.from({ length: rowCount }, (_, rowIdx) =>
+    (baysByRow.get(rowIdx) ?? []).sort((a, b) => a.col - b.col),
+  ).filter((rowBays) => rowBays.length > 0);
+
+  const isCompactMultiRow = bayRows.length >= 3;
 
   const totalWeight = bays.reduce((sum, bay) => {
     const bayKg = bay.unitIds.reduce((s, id) => s + (unitsById[id]?.weightKg ?? 0), 0);
@@ -83,7 +106,8 @@ export function TruckBayView({
           }
         }}
         className={cn(
-          'group relative flex min-h-[84px] flex-col justify-between rounded-xl border-2 p-2.5 transition-all select-none cursor-pointer',
+          'group relative flex flex-col justify-between rounded-xl border-2 p-2.5 transition-all select-none cursor-pointer',
+          isCompactMultiRow ? 'min-h-[76px]' : 'min-h-[84px]',
           isOverloaded
             ? 'border-rose-500 bg-rose-50/90 dark:bg-rose-950/40'
             : isDragOver
@@ -183,8 +207,8 @@ export function TruckBayView({
             <h3 className="text-sm font-semibold text-ink">{vehicleModel}</h3>
           </div>
           <p className="mt-0.5 text-xs text-muted">
-            Side-view cargo trailer bay allocation • {formatWeight(totalWeight)} /{' '}
-            {formatWeight(totalMaxWeight)} ({fillPct}%)
+            {layoutName ? `${layoutName} • ` : `${bayRows.length}×${colCount} Bay Grid • `}
+            {formatWeight(totalWeight)} / {formatWeight(totalMaxWeight)} ({fillPct}%)
           </p>
         </div>
 
@@ -213,27 +237,26 @@ export function TruckBayView({
               {/* Roof trim */}
               <div className="mb-2 flex items-center justify-between px-1 text-[10px] font-semibold uppercase tracking-wider text-muted">
                 <span>Rear Doors (Tail)</span>
-                <span>Upper &amp; Lower Cargo Bays</span>
+                <span>
+                  {bayRows.length === 2
+                    ? 'Upper & Lower Cargo Bays'
+                    : `${bayRows.length}×${colCount} Cargo Bay Grid (${bays.length} Bays)`}
+                </span>
                 <span>Bulkhead (Front)</span>
               </div>
 
               <div className="space-y-2">
-                <div
-                  className="grid gap-2"
-                  style={{
-                    gridTemplateColumns: `repeat(${Math.max(row0.length, 1)}, minmax(0, 1fr))`,
-                  }}
-                >
-                  {row0.map(renderBay)}
-                </div>
-                <div
-                  className="grid gap-2"
-                  style={{
-                    gridTemplateColumns: `repeat(${Math.max(row1.length, 1)}, minmax(0, 1fr))`,
-                  }}
-                >
-                  {row1.map(renderBay)}
-                </div>
+                {bayRows.map((rowBays, rowIdx) => (
+                  <div
+                    key={rowIdx}
+                    className="grid gap-2"
+                    style={{
+                      gridTemplateColumns: `repeat(${Math.max(rowBays.length, colCount, 1)}, minmax(0, 1fr))`,
+                    }}
+                  >
+                    {rowBays.map(renderBay)}
+                  </div>
+                ))}
               </div>
             </div>
 

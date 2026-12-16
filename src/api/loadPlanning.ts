@@ -1,5 +1,11 @@
-import type { FreightUnit, LoadPlan, TruckBay } from '@/types';
-import type { ApiFreightUnit, ApiGanttBar, ApiLoadPlan, ApiVehicleBaysResponse } from '@/types/api';
+import type { FreightUnit, LoadPlan, LoadPlanBalance, LoadPlanStatus, TruckBay } from '@/types';
+import type {
+  ApiFreightUnit,
+  ApiGanttBar,
+  ApiLoadPlan,
+  ApiLoadPlanBalance,
+  ApiVehicleBaysResponse,
+} from '@/types/api';
 import {
   apiClient,
   mockRequest,
@@ -62,11 +68,105 @@ function createMockPlan(vehicleId: string): LoadPlan {
     name: `${vehicle.plate} — Active Bay Plan`,
     vehicleId: vehicle.id,
     vehiclePlate: vehicle.plate,
+    status: 'planning',
+    loadedAt: null,
+    layout: {
+      id: 'mock-2x6',
+      name: 'Dual-Deck 12-Bay (U1–L6)',
+      rows: 2,
+      cols: 6,
+    },
     maxCapacityKg: vehicle.capacityKg,
     bays,
     unassignedUnits: sourceUnits.filter((u) => !assigned.has(u.id)),
     unitsById,
     updatedAt: new Date().toISOString(),
+  };
+}
+
+function computeMockBalance(plan: LoadPlan): LoadPlanBalance {
+  let totalWeight = 0;
+  let leftWeight = 0;
+  let rightWeight = 0;
+  let frontWeight = 0;
+  let rearWeight = 0;
+  const warnings: string[] = [];
+
+  const maxRow = plan.bays.reduce((max, b) => Math.max(max, b.row), 0);
+  const maxCol = plan.bays.reduce((max, b) => Math.max(max, b.col), 0);
+  const rows = Math.max(1, plan.layout?.rows ?? maxRow + 1);
+  const cols = Math.max(1, plan.layout?.cols ?? maxCol + 1);
+  // Matches LoadPlanningService::getBalance() (1-based (rows + 1) / 2 -> 0-based (rows - 1) / 2)
+  const rowMid = (rows - 1) / 2;
+  const colMid = (cols - 1) / 2;
+
+  for (const bay of plan.bays) {
+    let bayKg = 0;
+    for (const uid of bay.unitIds) {
+      const unit = plan.unitsById[uid];
+      if (!unit) continue;
+      bayKg += unit.weightKg;
+    }
+    if (bayKg === 0) continue;
+
+    totalWeight += bayKg;
+    if (bay.row < rowMid) {
+      leftWeight += bayKg;
+    } else if (bay.row > rowMid) {
+      rightWeight += bayKg;
+    } else {
+      leftWeight += bayKg / 2;
+      rightWeight += bayKg / 2;
+    }
+
+    if (bay.col <= colMid) rearWeight += bayKg;
+    else frontWeight += bayKg;
+
+    if (bayKg > bay.maxWeightKg) {
+      warnings.push(`Bay ${bay.label} exceeds max weight (${bayKg} kg / ${bay.maxWeightKg} kg).`);
+    }
+  }
+
+  const capacityKg = plan.maxCapacityKg;
+  const capacityUsedPercent =
+    capacityKg > 0 ? Number(((totalWeight / capacityKg) * 100).toFixed(1)) : 0;
+
+  const leftPercent = totalWeight > 0 ? Number(((leftWeight / totalWeight) * 100).toFixed(1)) : 50;
+  const rightPercent = Number((100 - leftPercent).toFixed(1));
+  const rearPercent = totalWeight > 0 ? Number(((rearWeight / totalWeight) * 100).toFixed(1)) : 50;
+  const frontPercent = Number((100 - rearPercent).toFixed(1));
+
+  if (totalWeight > capacityKg) {
+    warnings.push(`Total load (${totalWeight} kg) exceeds vehicle capacity (${capacityKg} kg).`);
+  }
+  if (totalWeight > 0 && (leftPercent > 65 || rightPercent > 65)) {
+    warnings.push(`Lateral imbalance detected (${leftPercent}% Left / ${rightPercent}% Right).`);
+  }
+  if (totalWeight > 0 && (frontPercent > 65 || rearPercent > 65)) {
+    warnings.push(`Axle weight imbalance detected (${rearPercent}% Rear / ${frontPercent}% Front).`);
+  }
+
+  return {
+    loadPlanId: plan.id,
+    publicId: plan.id,
+    code: plan.name,
+    totalWeightKg: Number(totalWeight.toFixed(2)),
+    vehicleCapacityKg: capacityKg,
+    capacityUsedPercent,
+    leftRightBalance: {
+      leftKg: Number(leftWeight.toFixed(2)),
+      rightKg: Number(rightWeight.toFixed(2)),
+      leftPercent,
+      rightPercent,
+    },
+    frontRearBalance: {
+      frontKg: Number(frontWeight.toFixed(2)),
+      rearKg: Number(rearWeight.toFixed(2)),
+      frontPercent,
+      rearPercent,
+    },
+    isBalanced: warnings.length === 0,
+    warnings,
   };
 }
 
@@ -97,6 +197,8 @@ export const loadPlanningApi = {
     // Ensure the vehicle has an active load plan ID if none exists yet
     let planId = baysData.activeLoadPlanId ? String(baysData.activeLoadPlanId) : '';
     let planCode = baysData.activeLoadPlanCode ?? `${baysData.vehicle.plate}-PLAN`;
+    let planStatus: LoadPlanStatus = baysData.activeLoadPlanStatus ?? 'planning';
+    let planLoadedAt: string | null = baysData.activeLoadPlanLoadedAt ?? null;
 
     if (!planId) {
       try {
@@ -106,6 +208,8 @@ export const loadPlanningApi = {
         const lp = toCamelCaseDeep<ApiLoadPlan>(created.data.data);
         planId = String(lp.id);
         planCode = lp.code;
+        planStatus = lp.status ?? 'planning';
+        planLoadedAt = lp.loadedAt ?? null;
       } catch {
         planId = `plan-${vehicleId}`;
       }
@@ -136,7 +240,7 @@ export const loadPlanningApi = {
       return {
         id: String(b.id),
         label: b.code,
-        row: (b.row <= 1 ? 0 : 1) as 0 | 1,
+        row: Math.max(0, b.row - 1),
         col: Math.max(0, b.col - 1),
         maxWeightKg: b.maxWeightKg,
         maxVolumeM3: 7,
@@ -158,6 +262,16 @@ export const loadPlanningApi = {
       name: `${baysData.vehicle.plate} — ${planCode}`,
       vehicleId: String(baysData.vehicle.id),
       vehiclePlate: baysData.vehicle.plate,
+      status: planStatus,
+      loadedAt: planLoadedAt,
+      layout: baysData.layout
+        ? {
+            id: String(baysData.layout.id),
+            name: baysData.layout.name,
+            rows: baysData.layout.rows,
+            cols: baysData.layout.cols,
+          }
+        : null,
       maxCapacityKg: baysData.vehicle.capacityKg,
       bays,
       unassignedUnits,
@@ -251,6 +365,8 @@ export const loadPlanningApi = {
           name: `${targetVehicle.plate} — Cloned from ${source.vehiclePlate}`,
           vehicleId: targetVehicle.id,
           vehiclePlate: targetVehicle.plate,
+          status: 'planning',
+          loadedAt: null,
           maxCapacityKg: targetVehicle.capacityKg,
           updatedAt: new Date().toISOString(),
         };
@@ -269,18 +385,112 @@ export const loadPlanningApi = {
   /** POST /api/v1/load-plans/:id/mark-loaded */
   markLoaded: async (planId: string, vehicleId: string): Promise<LoadPlan> => {
     if (USE_MOCKS) {
-      return mockRequest(() => ensureMockPlan(vehicleId));
+      return mockRequest(() => {
+        const plan = ensureMockPlan(vehicleId);
+        const assignedCount = plan.bays.reduce((sum, b) => sum + b.unitIds.length, 0);
+        if (assignedCount === 0) {
+          throw new ApiError(
+            'Cannot mark an empty load plan as loaded.',
+            422,
+            'EMPTY_LOAD_PLAN',
+          );
+        }
+        const now = new Date().toISOString();
+        const updated: LoadPlan = {
+          ...structuredClone(plan),
+          status: 'loaded',
+          loadedAt: now,
+          updatedAt: now,
+        };
+        mockPlanStore.set(vehicleId, updated);
+        return updated;
+      });
     }
     await apiClient.post(`/load-plans/${planId}/mark-loaded`);
     return loadPlanningApi.getPlanByVehicle(vehicleId);
   },
 
-  /** GET /api/v1/vehicles/:id/gantt */
-  getVehicleGantt: async (vehicleId: string): Promise<ApiGanttBar[]> => {
+  /** GET /api/v1/load-plans/:id/balance */
+  getBalance: async (planId: string, vehicleId?: string): Promise<LoadPlanBalance> => {
     if (USE_MOCKS) {
-      return mockRequest(() => []);
+      return mockRequest(() => {
+        const stored =
+          Array.from(mockPlanStore.values()).find((p) => p.id === planId) ??
+          (vehicleId ? ensureMockPlan(vehicleId) : ensureMockPlan(mockDb.vehicles[0].id));
+        return computeMockBalance(stored);
+      });
     }
-    const res = await apiClient.get<LaravelEnvelope<unknown[]>>(`/vehicles/${vehicleId}/gantt`);
+
+    const res = await apiClient.get<LaravelEnvelope<unknown>>(`/load-plans/${planId}/balance`);
+    const data = toCamelCaseDeep<ApiLoadPlanBalance>(res.data.data);
+    return {
+      loadPlanId: String(data.loadPlanId),
+      publicId: data.publicId,
+      code: data.code,
+      totalWeightKg: Number(data.totalWeightKg ?? 0),
+      vehicleCapacityKg: Number(data.vehicleCapacityKg ?? 0),
+      capacityUsedPercent: Number(data.capacityUsedPercent ?? 0),
+      leftRightBalance: {
+        leftKg: Number(data.leftRightBalance?.leftKg ?? 0),
+        rightKg: Number(data.leftRightBalance?.rightKg ?? 0),
+        leftPercent: Number(data.leftRightBalance?.leftPercent ?? 50),
+        rightPercent: Number(data.leftRightBalance?.rightPercent ?? 50),
+      },
+      frontRearBalance: {
+        frontKg: Number(data.frontRearBalance?.frontKg ?? 0),
+        rearKg: Number(data.frontRearBalance?.rearKg ?? 0),
+        frontPercent: Number(data.frontRearBalance?.frontPercent ?? 50),
+        rearPercent: Number(data.frontRearBalance?.rearPercent ?? 50),
+      },
+      isBalanced: Boolean(data.isBalanced),
+      warnings: Array.isArray(data.warnings) ? data.warnings : [],
+    };
+  },
+
+  /** GET /api/v1/vehicles/:id/gantt?from=&to= */
+  getVehicleGantt: async (
+    vehicleId: string,
+    params?: { from?: string; to?: string },
+  ): Promise<ApiGanttBar[]> => {
+    if (USE_MOCKS) {
+      return mockRequest(() => {
+        const fromMs = params?.from ? new Date(params.from).getTime() : Number.NEGATIVE_INFINITY;
+        const toMs = params?.to ? new Date(params.to).getTime() : Number.POSITIVE_INFINITY;
+
+        return mockDb.shipments
+          .filter((s) => s.vehicleId === vehicleId)
+          .filter((s) => {
+            const startMs = new Date(s.scheduledDeparture).getTime();
+            const endMs = new Date(s.estimatedArrival).getTime();
+            return startMs <= toMs && endMs >= fromMs;
+          })
+          .map((s, idx): ApiGanttBar => ({
+            id: Number(s.id.replace(/\D/g, '')) || idx + 1,
+            publicId: s.id,
+            reference: s.reference,
+            label: `${s.origin.city} → ${s.destination.city}`,
+            customer: s.customer,
+            start: s.scheduledDeparture,
+            end: s.estimatedArrival,
+            status:
+              s.status === 'delivered'
+                ? 'completed'
+                : ['in_transit', 'loading', 'delayed'].includes(s.status)
+                  ? 'active'
+                  : 'scheduled',
+            shipmentStatus: s.status,
+            progressPercent: s.progressPct,
+          }));
+      });
+    }
+
+    const query: Record<string, string> = {};
+    if (params?.from) query.from = params.from;
+    if (params?.to) query.to = params.to;
+
+    const res = await apiClient.get<LaravelEnvelope<unknown[]>>(`/vehicles/${vehicleId}/gantt`, {
+      params: Object.keys(query).length > 0 ? query : undefined,
+    });
     return toCamelCaseDeep<ApiGanttBar[]>(res.data.data ?? []);
   },
 };

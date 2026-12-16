@@ -195,6 +195,7 @@ export interface LocationPoint {
 
 export interface Shipment {
   id: string;
+  publicId?: string;
   reference: string;
   customer: string;
   status: ShipmentStatus;
@@ -229,23 +230,58 @@ export interface Shipment {
 export interface TruckBay {
   id: string;
   label: string;
-  row: 0 | 1;
+  row: number;
   col: number;
   maxWeightKg: number;
   maxVolumeM3: number;
   unitIds: string[];
 }
 
+export interface BayLayoutMeta {
+  id: string;
+  name: string;
+  rows: number;
+  cols: number;
+}
+
+export type LoadPlanStatus = 'planning' | 'loaded';
+
 export interface LoadPlan {
   id: string;
   name: string;
   vehicleId: string;
   vehiclePlate: string;
+  status: LoadPlanStatus;
+  loadedAt: string | null;
+  layout?: BayLayoutMeta | null;
   maxCapacityKg: number;
   bays: TruckBay[];
   unassignedUnits: FreightUnit[];
   unitsById: Record<string, FreightUnit>;
   updatedAt: string;
+}
+
+export interface LoadPlanBalance {
+  loadPlanId: string;
+  publicId: string;
+  code: string;
+  totalWeightKg: number;
+  vehicleCapacityKg: number;
+  capacityUsedPercent: number;
+  leftRightBalance: {
+    leftKg: number;
+    rightKg: number;
+    leftPercent: number;
+    rightPercent: number;
+  };
+  frontRearBalance: {
+    frontKg: number;
+    rearKg: number;
+    frontPercent: number;
+    rearPercent: number;
+  };
+  isBalanced: boolean;
+  warnings: string[];
 }
 
 export type DispatchStatus = 'unassigned' | 'assigned' | 'en_route' | 'completed';

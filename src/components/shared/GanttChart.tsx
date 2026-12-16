@@ -22,6 +22,7 @@ export interface GanttChartProps {
   startHour?: number;
   endHour?: number;
   currentHour?: number;
+  columnLabels?: string[];
   onBarClick?: (bar: GanttBar, row: GanttRow) => void;
   className?: string;
 }
@@ -44,11 +45,18 @@ export function GanttChart({
   startHour = 6,
   endHour = 22,
   currentHour = 13.5,
+  columnLabels,
   onBarClick,
   className,
 }: GanttChartProps) {
   const totalHours = Math.max(1, endHour - startHour);
-  const hourTicks = Array.from({ length: totalHours + 1 }, (_, i) => startHour + i);
+  const resolvedColumns =
+    columnLabels && columnLabels.length > 0
+      ? columnLabels
+      : Array.from(
+          { length: totalHours },
+          (_, i) => `${String(startHour + i).padStart(2, '0')}:00`,
+        );
   const showNowMarker = currentHour >= startHour && currentHour <= endHour;
   const nowPct = ((currentHour - startHour) / totalHours) * 100;
 
@@ -62,12 +70,12 @@ export function GanttChart({
               Truck / Bay Schedule
             </div>
             <div className="relative flex items-center">
-              {hourTicks.slice(0, -1).map((hour) => (
+              {resolvedColumns.map((label, idx) => (
                 <div
-                  key={hour}
+                  key={`${label}-${idx}`}
                   className="flex-1 border-r border-border/50 px-2 py-2.5 text-center text-[11px] font-medium text-muted"
                 >
-                  {String(hour).padStart(2, '0')}:00
+                  {label}
                 </div>
               ))}
             </div>
@@ -93,9 +101,9 @@ export function GanttChart({
                     aria-hidden="true"
                     className="pointer-events-none absolute inset-0 flex"
                   >
-                    {hourTicks.slice(0, -1).map((hour) => (
+                    {resolvedColumns.map((label, idx) => (
                       <div
-                        key={hour}
+                        key={`${label}-${idx}`}
                         className="flex-1 border-r border-dashed border-border/50"
                       />
                     ))}

@@ -35,6 +35,10 @@ export interface ApiGpsPosition {
   lng: number;
   speed: number;
   heading: number;
+  fuelLevelPct?: number | null;
+  engineTempC?: number | null;
+  batteryVolts?: number | null;
+  tirePressurePsi?: number | null;
   recordedAt: string;
 }
 
@@ -71,6 +75,8 @@ export interface ApiDriverSummary {
   phone: string;
   status: string;
   performanceScore: number;
+  onTimeRate?: number | null;
+  totalKm?: number | null;
   hoursThisWeek: number;
   currentVehicle?: {
     id: number;
@@ -274,6 +280,8 @@ export interface ApiVehicleBaysResponse {
   activeLoadPlanId: number | null;
   activeLoadPlanPublicId: string | null;
   activeLoadPlanCode: string | null;
+  activeLoadPlanStatus?: 'planning' | 'loaded' | null;
+  activeLoadPlanLoadedAt?: string | null;
   bays: Array<{
     id: number;
     code: string;
@@ -497,4 +505,30 @@ export interface ApiAdminUser {
   permissions: string[];
   avatar: string | null;
   locale: string;
+}
+
+export interface ApiIntegration {
+  id: number;
+  publicId: string;
+  provider: string;
+  name: string;
+  category: string;
+  description: string;
+  enabled: boolean;
+  endpointUrl: string | null;
+  hasApiKey: boolean;
+  apiKeyHint: string | null;
+  hasWebhookSecret: boolean;
+  webhookSecretHint: string | null;
+  settings: {
+    channel?: string;
+    organizationId?: string;
+    syncIntervalMinutes?: number;
+    [key: string]: unknown;
+  };
+  lastSyncedAt: string | null;
+  lastSyncStatus: 'queued' | 'syncing' | 'success' | 'failed' | null;
+  lastSyncMessage: string | null;
+  lastSyncRecords: number;
+  updatedAt?: string;
 }
