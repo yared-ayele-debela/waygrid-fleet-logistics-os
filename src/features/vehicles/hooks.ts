@@ -5,6 +5,7 @@ import {
   type VehicleDocumentUploadInput,
   type VehicleInput,
 } from '@/api/vehicles';
+import { useCan } from '@/hooks/useCan';
 
 export const vehicleKeys = {
   all: ['vehicles'] as const,
@@ -23,10 +24,12 @@ export function useVehicles(params: ListQueryParams) {
   });
 }
 
-export function useAllVehicles() {
+export function useAllVehicles(enabled = true) {
+  const canViewVehicles = useCan('vehicles.view');
   return useQuery({
     queryKey: vehicleKeys.allList(),
     queryFn: () => vehiclesApi.listAll(),
+    enabled: canViewVehicles && enabled,
   });
 }
 

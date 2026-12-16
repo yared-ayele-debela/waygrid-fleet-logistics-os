@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { Plus, Trash2 } from 'lucide-react';
 import { Modal, Stepper } from '@/components/shared';
 import type { Driver, Vehicle } from '@/types';
-import type { CreateShipmentInput } from '@/api/shipmentsApi';
+import type { CreateShipmentInput } from '@/api/shipments';
 
 const freightUnitSchema = z.object({
   name: z.string().min(2, 'Unit description required'),

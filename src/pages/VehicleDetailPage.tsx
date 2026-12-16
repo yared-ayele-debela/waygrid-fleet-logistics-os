@@ -1,6 +1,5 @@
 import { useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { useQuery } from '@tanstack/react-query';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -27,9 +26,9 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { driversApi } from '@/api/driversApi';
 import { vehiclesApi, type VehicleInput } from '@/api/vehicles';
 import type { VehicleDocument } from '@/types';
+import { useDrivers } from '@/features/drivers/hooks';
 import {
   useDepots,
   useUpdateVehicle,
@@ -96,11 +95,7 @@ export function VehicleDetailPage() {
 
   const detailQuery = useVehicleDetail(id);
   const depotsQuery = useDepots();
-
-  const driversQuery = useQuery({
-    queryKey: ['drivers'],
-    queryFn: () => driversApi.listDrivers(),
-  });
+  const driversQuery = useDrivers();
 
   const updateMutation = useUpdateVehicle();
   const uploadDocMutation = useUploadVehicleDocument(id);

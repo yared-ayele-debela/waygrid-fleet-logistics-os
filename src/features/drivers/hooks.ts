@@ -1,6 +1,7 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { ListQueryParams } from '@/api/client';
 import { driversApi, type DriverInput } from '@/api/drivers';
+import { useCan } from '@/hooks/useCan';
 
 export const driverKeys = {
   all: ['drivers'] as const,
@@ -9,10 +10,12 @@ export const driverKeys = {
   detail: (id: string) => [...driverKeys.all, 'detail', id] as const,
 };
 
-export function useDrivers(params?: ListQueryParams) {
+export function useDrivers(params?: ListQueryParams, enabled = true) {
+  const canViewDrivers = useCan('drivers.view');
   return useQuery({
     queryKey: driverKeys.list(params),
     queryFn: () => driversApi.listDrivers(params),
+    enabled: canViewDrivers && enabled,
   });
 }
 

@@ -7,6 +7,7 @@ import { Eye, EyeOff, Lock, Mail, ShieldCheck } from 'lucide-react';
 import { DEMO_USERS, useAuthStore } from '@/stores/useAuthStore';
 import { useUIStore } from '@/stores/useUIStore';
 import { ROLE_LABELS } from '@/config/permissions';
+import { DEMO_ROLES_ENABLED } from '@/config/features';
 import { applyLaravelValidationErrors } from '@/api/errors';
 import type { UserRole } from '@/types';
 
@@ -39,8 +40,8 @@ export function LoginPage() {
   } = useForm<LoginValues>({
     resolver: zodResolver(loginSchema),
     defaultValues: {
-      email: DEMO_USERS.admin.email,
-      password: 'password',
+      email: DEMO_ROLES_ENABLED ? DEMO_USERS.admin.email : '',
+      password: DEMO_ROLES_ENABLED ? 'password' : '',
       remember: true,
     },
   });
@@ -66,6 +67,7 @@ export function LoginPage() {
   };
 
   const quickLoginRole = async (role: UserRole) => {
+    if (!DEMO_ROLES_ENABLED) return;
     setFormError(null);
     setDemoLoadingRole(role);
     try {
@@ -122,7 +124,9 @@ export function LoginPage() {
         <div className="p-8 sm:p-10 lg:col-span-7 flex flex-col justify-center">
           <h2 className="text-xl font-bold text-ink">Sign in to Waygrid</h2>
           <p className="mt-1 text-sm text-muted">
-            Enter your operator credentials or use a one-click seeded role below.
+            {DEMO_ROLES_ENABLED
+              ? 'Enter your operator credentials or use a one-click seeded role below.'
+              : 'Enter your operator credentials to access your fleet workspace.'}
           </p>
 
           {formError && (
@@ -145,6 +149,7 @@ export function LoginPage() {
                   id="login-email"
                   type="email"
                   autoComplete="email"
+                  placeholder="name@company.com"
                   {...register('email')}
                   className="haulora-input pl-10"
                 />
@@ -172,6 +177,7 @@ export function LoginPage() {
                   id="login-password"
                   type={showPassword ? 'text' : 'password'}
                   autoComplete="current-password"
+                  placeholder="Enter your password"
                   {...register('password')}
                   className="haulora-input pl-10 pr-10"
                 />
@@ -207,29 +213,31 @@ export function LoginPage() {
             </button>
           </form>
 
-          {/* One-Click Demo RBAC Roles */}
-          <div className="mt-6 border-t border-border pt-5">
-            <p className="mb-2.5 flex items-center gap-1.5 text-xs font-semibold text-muted">
-              <ShieldCheck className="h-4 w-4 text-brand-600" />
-              Quick Demo Sign-In by Role (password: password)
-            </p>
-            <div className="grid grid-cols-2 gap-2">
-              {(['admin', 'fleet_manager', 'dispatcher', 'driver'] as UserRole[]).map((role) => (
-                <button
-                  key={role}
-                  type="button"
-                  disabled={demoLoadingRole !== null || isSubmitting}
-                  onClick={() => void quickLoginRole(role)}
-                  className="rounded-xl border border-border bg-subtle/60 px-3 py-2 text-left transition-colors hover:border-brand-400 hover:bg-brand-50/50 dark:hover:bg-brand-950/30 disabled:opacity-60"
-                >
-                  <p className="text-xs font-bold text-ink">
-                    {demoLoadingRole === role ? 'Signing in...' : ROLE_LABELS[role]}
-                  </p>
-                  <p className="truncate text-[11px] text-muted">{DEMO_USERS[role].email}</p>
-                </button>
-              ))}
+          {/* One-Click Demo RBAC Roles (dev / explicitly enabled only) */}
+          {DEMO_ROLES_ENABLED && (
+            <div className="mt-6 border-t border-border pt-5">
+              <p className="mb-2.5 flex items-center gap-1.5 text-xs font-semibold text-muted">
+                <ShieldCheck className="h-4 w-4 text-brand-600" />
+                Quick Demo Sign-In by Role (password: password)
+              </p>
+              <div className="grid grid-cols-2 gap-2">
+                {(['admin', 'fleet_manager', 'dispatcher', 'driver'] as UserRole[]).map((role) => (
+                  <button
+                    key={role}
+                    type="button"
+                    disabled={demoLoadingRole !== null || isSubmitting}
+                    onClick={() => void quickLoginRole(role)}
+                    className="rounded-xl border border-border bg-subtle/60 px-3 py-2 text-left transition-colors hover:border-brand-400 hover:bg-brand-50/50 dark:hover:bg-brand-950/30 disabled:opacity-60"
+                  >
+                    <p className="text-xs font-bold text-ink">
+                      {demoLoadingRole === role ? 'Signing in...' : ROLE_LABELS[role]}
+                    </p>
+                    <p className="truncate text-[11px] text-muted">{DEMO_USERS[role].email}</p>
+                  </button>
+                ))}
+              </div>
             </div>
-          </div>
+          )}
         </div>
       </div>
     </div>

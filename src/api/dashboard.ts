@@ -13,7 +13,9 @@ import {
   type LaravelEnvelope,
 } from './client';
 import { mockDb } from './mockDb';
+import { trackingApi } from './tracking';
 import { vehiclesApi } from './vehicles';
+import { useAuthStore } from '@/stores/useAuthStore';
 
 export interface DashboardSummary {
   kpis: {
@@ -154,7 +156,35 @@ export const dashboardApi = {
     }
 
     const regionParam = region === 'ALL' ? undefined : region;
-    const [kpisRes, statusRes, weeklyRes, activityRes, alertsRes, vehiclesRes, geofencesRes] =
+    const auth = useAuthStore.getState();
+    const canViewVehicles = auth.can('vehicles.view');
+    const canViewTracking = auth.can('tracking.view');
+
+    const liveVehiclesPromise: Promise<Vehicle[]> = canViewVehicles
+      ? vehiclesApi
+          .list({
+            page: 1,
+            perPage: 100,
+            filter: region === 'ALL' ? {} : { region },
+          })
+          .then((res) => res.data)
+      : canViewTracking
+        ? trackingApi
+            .getLiveTracking()
+            .then((res) =>
+              res.vehicles
+                .map((item) => item.vehicle)
+                .filter((v) => (region === 'ALL' ? true : v.region === region)),
+            )
+        : Promise.resolve([]);
+
+    const geofencesPromise: Promise<ApiGeofence[]> = canViewTracking
+      ? apiClient
+          .get<LaravelEnvelope<unknown[]>>('/geofences', { params: { per_page: 50 } })
+          .then((res) => toCamelCaseDeep<ApiGeofence[]>(res.data.data ?? []))
+      : Promise.resolve([]);
+
+    const [kpisRes, statusRes, weeklyRes, activityRes, alertsRes, liveVehicles, geofencesRaw] =
       await Promise.all([
         apiClient.get<LaravelEnvelope<unknown>>('/dashboard/kpis', {
           params: { days, region: regionParam },
@@ -168,12 +198,8 @@ export const dashboardApi = {
         }),
         apiClient.get<LaravelEnvelope<unknown[]>>('/dashboard/activity', { params: { limit: 8 } }),
         apiClient.get<LaravelEnvelope<unknown[]>>('/dashboard/alerts', { params: { limit: 8 } }),
-        vehiclesApi.list({
-          page: 1,
-          perPage: 100,
-          filter: region === 'ALL' ? {} : { region },
-        }),
-        apiClient.get<LaravelEnvelope<unknown[]>>('/geofences', { params: { per_page: 50 } }),
+        liveVehiclesPromise,
+        geofencesPromise,
       ]);
 
     const kpis = toCamelCaseDeep<ApiDashboardKpis>(kpisRes.data.data);
@@ -183,7 +209,6 @@ export const dashboardApi = {
     >(weeklyRes.data.data ?? []);
     const activitiesRaw = toCamelCaseDeep<ApiActivity[]>(activityRes.data.data ?? []);
     const alertsRaw = toCamelCaseDeep<ApiAlert[]>(alertsRes.data.data ?? []);
-    const geofencesRaw = toCamelCaseDeep<ApiGeofence[]>(geofencesRes.data.data ?? []);
 
     const geofences: Geofence[] = geofencesRaw
       .map((g) => ({
@@ -229,7 +254,7 @@ export const dashboardApi = {
         inTransit: w.inTransit,
         delayed: w.delayed,
       })),
-      liveVehicles: vehiclesRes.data,
+      liveVehicles,
       geofences,
       recentActivity: activitiesRaw.map((a) => ({
         id: String(a.id),

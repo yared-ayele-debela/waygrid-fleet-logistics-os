@@ -19,6 +19,7 @@ import {
 import { useAddFuelEntry, useFuelLogs, useFuelOverview } from '@/features/fuel/hooks';
 import { useAllVehicles } from '@/features/vehicles/hooks';
 import { useDrivers } from '@/features/drivers/hooks';
+import { useLiveTracking } from '@/features/tracking/hooks';
 import {
   DataTable,
   ErrorState,
@@ -74,8 +75,14 @@ export function FuelPage() {
     },
   });
   const vehiclesQuery = useAllVehicles();
+  const trackingQuery = useLiveTracking();
   const driversQuery = useDrivers();
   const addMutation = useAddFuelEntry();
+
+  const selectableVehicles =
+    vehiclesQuery.data && vehiclesQuery.data.length > 0
+      ? vehiclesQuery.data
+      : (trackingQuery.data?.vehicles.map((item) => item.vehicle) ?? []);
 
   const filters: TableFilterConfig<FuelEntry>[] = useMemo(
     () => [
@@ -343,7 +350,7 @@ export function FuelPage() {
       <AddFuelEntryModal
         open={addOpen}
         onClose={() => setAddOpen(false)}
-        vehicles={vehiclesQuery.data ?? []}
+        vehicles={selectableVehicles}
         drivers={driversQuery.data ?? []}
         submitting={addMutation.isPending}
         onSubmit={(values) =>

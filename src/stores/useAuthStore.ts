@@ -8,6 +8,7 @@ import {
 } from '@/config/permissions';
 import { authApi, DEMO_USERS } from '@/api/authApi';
 import { registerAuthCallbacks, USE_MOCKS } from '@/api/client';
+import { DEMO_ROLES_ENABLED } from '@/config/features';
 import { queryClient } from '@/lib/queryClient';
 
 export { DEMO_USERS };
@@ -55,6 +56,10 @@ export const useAuthStore = create<AuthState>()(
       },
 
       loginAsDemoRole: async (role) => {
+        if (!DEMO_ROLES_ENABLED && !USE_MOCKS) {
+          throw new Error('Demo role switching is disabled in this environment.');
+        }
+
         const demo = DEMO_USERS[role];
         if (USE_MOCKS) {
           queryClient.clear();

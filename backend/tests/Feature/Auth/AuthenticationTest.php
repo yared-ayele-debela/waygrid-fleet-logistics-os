@@ -6,6 +6,7 @@ use App\Models\User;
 use Database\Seeders\RolePermissionSeeder;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Password;
+use Laravel\Sanctum\Sanctum;
 
 beforeEach(function (): void {
     $this->seed(RolePermissionSeeder::class);
@@ -130,4 +131,18 @@ it('assigns distinct permissions per role via spatie laravel-permission', functi
         ->and($driver->can(PermissionName::DispatchManage->value))->toBeFalse()
         ->and($dispatcher->can(PermissionName::DispatchManage->value))->toBeTrue()
         ->and($dispatcher->can(PermissionName::SettingsManage->value))->toBeFalse();
+});
+
+it('allows drivers to load all dashboard telemetry, live tracking, and geofence endpoints', function (): void {
+    $driver = User::factory()->withRole(UserRole::Driver)->create();
+    Sanctum::actingAs($driver);
+
+    $this->getJson('/api/v1/dashboard/kpis')->assertOk();
+    $this->getJson('/api/v1/dashboard/shipments-by-status')->assertOk();
+    $this->getJson('/api/v1/dashboard/weekly-shipments')->assertOk();
+    $this->getJson('/api/v1/dashboard/activity')->assertOk();
+    $this->getJson('/api/v1/dashboard/alerts')->assertOk();
+    $this->getJson('/api/v1/tracking/vehicles')->assertOk();
+    $this->getJson('/api/v1/geofences')->assertOk();
+    $this->getJson('/api/v1/vehicles')->assertForbidden();
 });

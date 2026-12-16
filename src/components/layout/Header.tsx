@@ -18,6 +18,7 @@ import { useCan } from '@/hooks/useCan';
 import { useUIStore, type HeaderNotification } from '@/stores/useUIStore';
 import { useAuthStore } from '@/stores/useAuthStore';
 import { ROLE_LABELS } from '@/config/permissions';
+import { DEMO_ROLES_ENABLED } from '@/config/features';
 import type { UserRole } from '@/types';
 import { useKeyboardShortcut } from '@/hooks/useKeyboardShortcut';
 import { formatShortDate } from '@/lib/format';
@@ -165,6 +166,7 @@ export function Header() {
   }, []);
 
   const handleRoleSwitch = async (role: UserRole) => {
+    if (!DEMO_ROLES_ENABLED) return;
     try {
       await switchRole(role);
       setUserMenuOpen(false);
@@ -248,8 +250,8 @@ export function Header() {
 
       {/* Right: Actions */}
       <div className="flex items-center gap-2">
-        {/* Role pill indicator */}
-        {user && (
+        {/* Demo quick-role switcher (dev / explicitly enabled only) */}
+        {DEMO_ROLES_ENABLED && user && (
           <div className="hidden xl:flex items-center gap-1 rounded-full border border-border bg-subtle p-1">
             {ROLES.map((role) => (
               <button
@@ -397,34 +399,36 @@ export function Header() {
                 </div>
               )}
 
-              <div className="border-b border-border py-2">
-                <p className="px-3 pb-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted">
-                  Switch Demo Role (RBAC)
-                </p>
-                <div className="space-y-0.5">
-                  {ROLES.map((role) => (
-                    <button
-                      key={role}
-                      type="button"
-                      onClick={() => handleRoleSwitch(role)}
-                      className={cn(
-                        'flex w-full items-center justify-between rounded-xl px-3 py-1.5 text-xs font-medium transition-colors',
-                        user?.role === role
-                          ? 'bg-brand-100 text-brand-800 dark:bg-brand-950 dark:text-brand-200'
-                          : 'text-ink hover:bg-subtle',
-                      )}
-                    >
-                      <span className="flex items-center gap-2">
-                        <ShieldCheck className="h-3.5 w-3.5 text-brand-600" />
-                        {ROLE_LABELS[role]}
-                      </span>
-                      {user?.role === role && (
-                        <span className="h-2 w-2 rounded-full bg-lime-500" />
-                      )}
-                    </button>
-                  ))}
+              {DEMO_ROLES_ENABLED && (
+                <div className="border-b border-border py-2">
+                  <p className="px-3 pb-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted">
+                    Switch Demo Role (RBAC)
+                  </p>
+                  <div className="space-y-0.5">
+                    {ROLES.map((role) => (
+                      <button
+                        key={role}
+                        type="button"
+                        onClick={() => handleRoleSwitch(role)}
+                        className={cn(
+                          'flex w-full items-center justify-between rounded-xl px-3 py-1.5 text-xs font-medium transition-colors',
+                          user?.role === role
+                            ? 'bg-brand-100 text-brand-800 dark:bg-brand-950 dark:text-brand-200'
+                            : 'text-ink hover:bg-subtle',
+                        )}
+                      >
+                        <span className="flex items-center gap-2">
+                          <ShieldCheck className="h-3.5 w-3.5 text-brand-600" />
+                          {ROLE_LABELS[role]}
+                        </span>
+                        {user?.role === role && (
+                          <span className="h-2 w-2 rounded-full bg-lime-500" />
+                        )}
+                      </button>
+                    ))}
+                  </div>
                 </div>
-              </div>
+              )}
 
               {USE_MOCKS && (
                 <div className="border-b border-border py-2">
