@@ -29,4 +29,22 @@ return [
         'driver_weekly_hours_limit' => 60.0,
         'fuel_anomaly_multiplier' => 1.30,
     ],
+
+    'cache' => [
+        'enabled' => (bool) env('HAULORA_CACHE_ENABLED', true),
+        'ttl' => [
+            'dashboard' => (int) env('CACHE_TTL_DASHBOARD', 45),
+            'tracking_live' => (int) env('CACHE_TTL_TRACKING_LIVE', 5),
+            'public_tracking' => (int) env('CACHE_TTL_PUBLIC_TRACKING', 15),
+            'reports' => (int) env('CACHE_TTL_REPORTS', 180),
+            'fuel_analytics' => (int) env('CACHE_TTL_FUEL_ANALYTICS', 180),
+            'maintenance_analytics' => (int) env('CACHE_TTL_MAINTENANCE_ANALYTICS', 180),
+            'settings' => (int) env('CACHE_TTL_SETTINGS', 1800),
+            'reference' => (int) env('CACHE_TTL_REFERENCE', 900),
+        ],
+        'locks' => [
+            'dispatch_assign_seconds' => (int) env('CACHE_LOCK_DISPATCH_SECONDS', 10),
+            'dispatch_wait_seconds' => (int) env('CACHE_LOCK_DISPATCH_WAIT_SECONDS', 3),
+        ],
+    ],
 ];
