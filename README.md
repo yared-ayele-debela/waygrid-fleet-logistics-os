@@ -1,81 +1,98 @@
-# Waygrid Fleet Management Platform
+# Waygrid — Fleet Management & Logistics Operations Platform
 
-Waygrid is a full-stack fleet and logistics operations platform for managing vehicles, drivers, shipments, dispatch, load planning, live tracking, maintenance, fuel, reports, and organization settings.
+<p align="center">
+  <img src="https://img.shields.io/badge/React-18-61DAFB?logo=react&logoColor=white" alt="React 18" />
+  <img src="https://img.shields.io/badge/TypeScript-5-3178C6?logo=typescript&logoColor=white" alt="TypeScript 5" />
+  <img src="https://img.shields.io/badge/Laravel-11-FF2D20?logo=laravel&logoColor=white" alt="Laravel 11" />
+  <img src="https://img.shields.io/badge/MySQL-8-4479A1?logo=mysql&logoColor=white" alt="MySQL 8" />
+  <img src="https://img.shields.io/badge/Redis-Cache%20%26%20Queues-DC382D?logo=redis&logoColor=white" alt="Redis" />
+  <img src="https://img.shields.io/badge/WebSockets-Laravel%20Reverb-7C3AED" alt="Laravel Reverb" />
+  <img src="https://img.shields.io/badge/Tests-Pest%20%7C%20Vitest%20%7C%20Playwright-22C55E" alt="Tests" />
+</p>
 
-It includes a public marketing landing page at `/` and an authenticated React 18 operations dashboard at `/app`, powered by a Laravel 11 REST API and a MySQL data store. The repository supports both a local mock-data mode for frontend-only development and a live MySQL/Sanctum mode for end-to-end operation.
+Waygrid is a full-stack fleet and logistics operations platform for managing vehicles, drivers, shipments, dispatch, trailer load planning, live GPS/OBD-II tracking, customer tracking portals, maintenance, fuel analytics, reports, and third-party integrations.
 
-> Brand asset: `public/Waygrid.jpeg` · See also [LANDING_README.md](LANDING_README.md), [backend/README.md](backend/README.md), and [WHAT_IS_LEFT.md](WHAT_IS_LEFT.md).
+It ships with a public marketing site (`/`), an authenticated operations workspace (`/app`), and tokenized unauthenticated customer shipment portals (`/track/:token`), powered by a **React 18 + TypeScript** frontend and a **Laravel 11** REST API backed by **MySQL 8**, **Redis**, and **Laravel Reverb**.
+
+> **Related Documentation:** [Landing Page Guide](LANDING_README.md) · [Backend API Guide](backend/README.md)
+
+---
 
 ## Table of Contents
 
 - [Platform Overview](#platform-overview)
-- [Feature Areas](#feature-areas)
+- [Core Capabilities](#core-capabilities)
+- [Screenshots](#screenshots)
 - [Architecture](#architecture)
+- [Redis Caching, Queues & Locking](#redis-caching-queues--locking)
 - [Technology Stack](#technology-stack)
 - [Repository Layout](#repository-layout)
 - [Quick Start](#quick-start)
-- [Frontend Configuration](#frontend-configuration)
-- [Backend Configuration](#backend-configuration)
+- [Configuration](#configuration)
 - [Demo Accounts](#demo-accounts)
 - [API Overview](#api-overview)
-- [Authentication and Authorization](#authentication-and-authorization)
-- [Data and Domain Model](#data-and-domain-model)
-- [Realtime Behavior](#realtime-behavior)
-- [Commands and Validation](#commands-and-validation)
-- [Production Considerations](#production-considerations)
+- [Authentication & Authorization](#authentication--authorization)
+- [Data & Domain Model](#data--domain-model)
+- [Realtime WebSockets](#realtime-websockets)
+- [Testing & Quality Checks](#testing--quality-checks)
+- [Production Checklist](#production-checklist)
 - [Troubleshooting](#troubleshooting)
+
+---
 
 ## Platform Overview
 
 ```mermaid
 flowchart LR
-    U[Operations staff] --> F[React + TypeScript dashboard]
-    F -->|Bearer token / JSON| A[Laravel 11 REST API]
+    U[Operations Team] --> F[React 18 + TypeScript App]
+    C[External Customers] --> F
+    F -->|Sanctum Bearer / JSON| A[Laravel 11 REST API]
     A -->|Eloquent ORM| D[(MySQL 8)]
-    A --> Q[(Database queue)]
-    A --> C[(Database cache)]
-    A --> R[Laravel Reverb]
-    G[GPS device] -->|API key + JSON| A
-    R -->|Event channels| F
+    A <-->|Versioned Cache, Queues, Locks, Rate Limits| RD[(Redis)]
+    A --> R[Laravel Reverb WebSockets]
+    G[GPS & OBD-II Devices] -->|X-GPS-API-Key + JSON| A
+    R -->|Private Event Channels| F
 ```
 
-The frontend is the primary application shell. It provides responsive desktop and mobile navigation, route-level permission guards, React Query server state, Zustand session/UI state, map and chart views, and reusable operational components.
+- **Frontend (`src/`)** — Responsive desktop and mobile application shell with route- and action-level RBAC guards, TanStack Query server state, Zustand session/UI state, Leaflet maps, Recharts analytics, HTML5 e-POD signature capture, and Laravel Echo WebSocket subscriptions. Supports both live API mode and an offline in-memory mock mode (`VITE_USE_MOCKS=true`).
+- **Backend (`backend/`)** — Versioned REST API under `/api/v1` with Form Request validation, Eloquent policies, Spatie RBAC & activity logging, Redis caching and distributed locking, async queues for telemetry/exports/notifications, DomPDF/Excel generation, and OpenAPI docs via Dedoc Scramble.
 
-The backend exposes versioned REST resources under `/api/v1`, validates requests through Form Requests, applies policies and Spatie roles/permissions, and returns consistent JSON envelopes and structured errors.
+---
 
-## Feature Areas
+## Core Capabilities
 
-| Area | Capabilities |
+| Module | Capabilities |
 | --- | --- |
-| Marketing Landing (`/`) | Public Waygrid landing page with interactive UI previews, pricing, FAQ, newsletter, and demo lead modal (`POST /api/v1/leads`) |
-| Dashboard (`/app`) | Fleet KPIs (EU/US filterable), shipment status, weekly volume, activity and operational alerts |
-| Fleet | Vehicle inventory, detail views, documents, trips, fuel, telemetry and vehicle lifecycle actions |
-| Drivers | Driver profiles, licenses, availability, hours of service, trips and violation resolution |
-| Transportations | Shipment list/detail, dynamic origin/destination locations, timeline, freight units, documents, status transitions and proof of delivery |
-| Trucks / load planning | Bay layouts, freight assignment, load balance, Gantt view, clear and duplicate plans |
-| Dispatch | Kanban board, vehicle/driver assignment, conflict detection and driver notification resend |
-| Live tracking | Vehicle locations, route history, map visualization and geofences |
-| Maintenance | Work orders, schedules, dynamic monthly service calendar, reminders and cost per vehicle |
-| Fuel | Fuel logs, cost-per-kilometre trends and anomaly review |
-| Reports | Utilization, on-time rate, cost breakdown, driver ranking (EU/US filterable) and CSV/PDF exports |
-| Settings | Company profile, depots, users/roles, per-channel notification rules and integrations |
+| **Marketing Landing (`/`)** | Product overview, interactive feature previews, pricing, FAQ, newsletter, and demo lead capture (`POST /api/v1/leads`) |
+| **Operations Dashboard (`/app`)** | EU/US region-filterable KPIs, shipment status breakdown, 7-day volume charts, live map preview, activity feed, and persistent alert resolution |
+| **Fleet & Vehicles** | Vehicle directory with server-side filtering, detail views, compliance document uploads/downloads, trip history, maintenance, fuel, and live OBD-II telemetry gauges |
+| **Drivers** | Driver directory with server-side license status filtering & sorting, Hours-of-Service (HOS) tracking, on-time rate & distance aggregates, and safety violation resolution |
+| **Transportations & Shipments** | Full shipment lifecycle with state-transition validation, dynamic origin/destination creation, freight units, timeline, multipart documents, and e-POD (signature canvas + photo) |
+| **Customer Tracking Portals (`/track/:token`)** | Shareable tokenized tracking links (rotate/revoke/expiry), live GPS ETA & route breadcrumbs, multi-stop progress, public BOL/POD PDF downloads, and automated Email, SMS, and HMAC-signed webhook milestone alerts |
+| **Load Planning & Trucks Management** | Multi-row dynamic trailer bay layouts (`2×4`, `2×6`, `3×5`), freight assignment, lateral & axle weight-balance validation, Mark as Loaded workflow, and live vehicle Gantt schedules |
+| **Dispatch Board** | 4-column Kanban board with automated compliance/HOS/capacity/schedule double-booking checks, distributed Redis assignment locks, and driver notification resend |
+| **Live Tracking & Geofences** | Real-time fleet map, GPS + OBD-II sensor ingestion (`fuel_level_pct`, `engine_temp_c`, `battery_volts`, `tire_pressure_psi`), historical route playback, and full geofence CRUD |
+| **Maintenance** | Work orders, recurring km/date maintenance schedules, combined monthly service calendar, due reminders, and cost-per-vehicle analytics |
+| **Fuel & Costs** | Server-side paginated fuel logs, automatic burn-rate anomaly detection with alert triggers, and cost-per-kilometre trends |
+| **Reports & Exports** | Fleet utilization multi-week time series, on-time SLA rate, operating cost breakdown, driver rankings, and queued downloadable CSV/PDF exports |
+| **Settings & Integrations** | Company profile, depots CRUD, users & RBAC role management, notification rules, and encrypted third-party integrations (Samsara ELD, SAP TM, WEX/DKV, Customs EDI, Slack) with async sync jobs |
+
+---
 
 ## Screenshots
 
-### Product landing page
+### Landing Page & Dashboard
 
 ![Waygrid landing page](docs/screenshots/landing.png)
 
-### Dashboard
-
 ![Fleet operations dashboard](docs/screenshots/dashboard.png)
 
-### Fleet and vehicles
+### Fleet & Vehicles
 
 <table>
   <tr>
-    <td align="center"><strong>Fleet directory</strong></td>
-    <td align="center"><strong>Vehicle detail</strong></td>
+    <td align="center"><strong>Fleet Directory</strong></td>
+    <td align="center"><strong>Vehicle Detail & Telemetry</strong></td>
   </tr>
   <tr>
     <td><img src="docs/screenshots/fleet.png" alt="Fleet directory"></td>
@@ -83,7 +100,7 @@ The backend exposes versioned REST resources under `/api/v1`, validates requests
   </tr>
 </table>
 
-### Drivers and transportations
+### Drivers & Transportations
 
 <table>
   <tr>
@@ -96,12 +113,12 @@ The backend exposes versioned REST resources under `/api/v1`, validates requests
   </tr>
 </table>
 
-### Load planning and tracking
+### Load Planning & Live Tracking
 
 <table>
   <tr>
-    <td align="center"><strong>Trucks management</strong></td>
-    <td align="center"><strong>Live tracking</strong></td>
+    <td align="center"><strong>Trucks Management & Bay Load Planning</strong></td>
+    <td align="center"><strong>Live Fleet Tracking</strong></td>
   </tr>
   <tr>
     <td><img src="docs/screenshots/trucks-management.png" alt="Truck bay load planning"></td>
@@ -109,12 +126,12 @@ The backend exposes versioned REST resources under `/api/v1`, validates requests
   </tr>
 </table>
 
-### Shipment, fuel and analytics
+### Shipments, Fuel & Analytics
 
 <table>
   <tr>
-    <td align="center"><strong>Shipment detail</strong></td>
-    <td align="center"><strong>Fuel</strong></td>
+    <td align="center"><strong>Shipment Detail & e-POD</strong></td>
+    <td align="center"><strong>Fuel Management</strong></td>
   </tr>
   <tr>
     <td><img src="docs/screenshots/shipment-detail.png" alt="Shipment detail"></td>
@@ -124,165 +141,154 @@ The backend exposes versioned REST resources under `/api/v1`, validates requests
 
 ![Reports and analytics](docs/screenshots/reports.png)
 
+---
+
 ## Architecture
 
-### Frontend request flow
+### Request & Data Flow
 
 ```mermaid
 sequenceDiagram
-    participant Page as React page
-    participant Hook as Query hook
-    participant API as Frontend API module
-    participant Axios
-    participant Laravel
+    participant UI as React Page / Hook
+    participant API as Typed API Module
+    participant Laravel as Laravel 11 API
+    participant Redis as Redis Cache & Locks
+    participant MySQL as MySQL 8
 
-    Page->>Hook: Read or mutate domain data
-    Hook->>API: Call typed operation
-    API->>Axios: Send JSON request
-    Axios->>Laravel: Authorization: Bearer <token>
-    Laravel-->>Axios: Laravel envelope or structured error
-    Axios-->>API: Convert snake_case to camelCase
-    API-->>Hook: Typed result
-    Hook-->>Page: Render data or error state
+    UI->>API: Query or Mutate Domain Data
+    API->>Laravel: JSON / FormData + Bearer Token
+    Laravel->>Redis: Check Rate Limit, Permissions & FleetCache
+    alt Cache Hit
+        Redis-->>Laravel: Cached Payload (0 DB queries)
+    else Cache Miss / Write
+        Laravel->>MySQL: Execute Query / Transaction
+        MySQL-->>Laravel: Result
+        Laravel->>Redis: Store Payload or Bump Namespace Version
+    end
+    Laravel-->>API: JSON Envelope / Structured Error
+    API-->>UI: camelCase Typed Result
 ```
 
-### Backend processing flow
+### Backend Processing Pipeline
 
 ```mermaid
 flowchart TD
-    R[HTTP request] --> RT[api/v1 route]
-    RT --> TH[Sanctum auth / throttle]
-    TH --> FR[Form Request validation]
-    FR --> PC[Policy authorization]
-    PC --> CT[API controller]
-    CT --> SV[Domain service]
-    SV --> MD[Eloquent model]
-    MD --> DB[(MySQL)]
-    SV --> EV[Domain event]
-    EV --> JO[Database queue job]
-    EV --> BR[Reverb broadcast]
-    CT --> RS[API resource envelope]
+    R[HTTP Request] --> RT["/api/v1 Route"]
+    RT --> TH[Sanctum Auth & Redis Rate Limiter]
+    TH --> FR[Form Request Validation]
+    FR --> PC[Policy & Spatie RBAC Check]
+    PC --> CT[API Controller]
+    CT --> SV[Domain Service + FleetCache]
+    SV --> MD[Eloquent Model]
+    MD --> DB[(MySQL 8)]
+    MD -.->|Saved / Deleted Hooks| INV[O(1) Redis Namespace Invalidation]
+    SV --> EV[Domain Event]
+    EV --> JO[Redis Queue Worker]
+    EV --> BR[Laravel Reverb Broadcast]
+    CT --> RS[API Resource Envelope]
 ```
 
-### Frontend state model
+---
 
-```mermaid
-flowchart LR
-    PF[Pages and feature hooks] --> TQ[TanStack Query]
-    PF --> Z1[Zustand auth store]
-    PF --> Z2[Zustand UI store]
-    TQ --> AP[Frontend API modules]
-    Z1 --> AP
-    Z2 --> AP
-    AP -->|Mock switch| MD[(In-memory mock store)]
-    AP -->|REST| AX[Axios client]
-    AX --> LB[Laravel API]
-```
+## Redis Caching, Queues & Locking
+
+Waygrid uses **Redis** (`predis/predis`) across four layers:
+
+1. **Infrastructure Offload** — `CACHE_STORE=redis` and `QUEUE_CONNECTION=redis` move API rate limiters (5 named limiters), Spatie RBAC permission caching, and background jobs (`StoreGpsPositionsBatchJob`, `GenerateReportExportJob`, `SendShipmentNotificationJob`, `SendDispatchNotificationJob`, `SyncIntegrationJob`) off MySQL.
+2. **Versioned Application Cache (`App\Support\FleetCache`)** — High-traffic read paths are cached under O(1) versioned namespaces (`haulora:{namespace}:v{N}:{key}`), with automatic Eloquent `saved`/`deleted` invalidation registered in `AppServiceProvider`:
+   - **Dashboard KPIs & Charts** (`45s` TTL) — collapses 12+ aggregate queries per poll.
+   - **Live Fleet Tracking Snapshot** (`5s` TTL) — absorbs concurrent map refreshes and WebSocket fan-out bursts; invalidated immediately on GPS ingest.
+   - **Public Customer Tracking Portals** (`15s` TTL, per token) — skips 9 eager-loaded relations and disk checks on repeated 15s polls while still validating revocation/expiry and atomically incrementing `view_count`.
+   - **Reports, Fuel & Maintenance Analytics** (`180s` TTL) — utilization time series, on-time SLA, cost breakdown, driver rankings, cost-per-km trends, service calendar, and reminders.
+   - **Settings & Reference Data** (`900s–1800s` TTL) — company settings, integration catalog, geofences, depots, and locations.
+3. **Distributed Dispatch Locks** — `DispatchService::assign()` acquires per-vehicle and per-driver Redis locks (`Cache::lock`) to prevent concurrent dispatchers from double-booking resources (`409 DISPATCH_RESOURCE_LOCKED`).
+4. **Configurable & Toggleable** — Every TTL can be tuned via `.env`, and application caching can be toggled globally with `HAULORA_CACHE_ENABLED=false`.
+
+---
 
 ## Technology Stack
 
 ### Frontend
-
-- React 18 and React DOM
-- TypeScript 5
-- Vite 6
-- React Router 6
-- TanStack Query 5
-- Zustand 5
-- Axios
-- React Hook Form and Zod
-- Tailwind CSS 3
-- Framer Motion 15
-- Recharts
-- Leaflet and React Leaflet
-- Lucide React
-- `date-fns`
+- **Core:** React 18, TypeScript 5, Vite 6, React Router 6
+- **State & Data:** TanStack Query 5, Zustand 5, Axios, React Hook Form + Zod
+- **UI & Visualization:** Tailwind CSS 3, Framer Motion 15, Recharts, Leaflet + React Leaflet, Lucide React, `date-fns`
+- **Realtime:** `laravel-echo`, `pusher-js`
+- **Testing:** Vitest, Testing Library, Playwright (E2E)
 
 ### Backend
+- **Core:** Laravel 11, PHP 8.2+, MySQL 8, Redis (`predis/predis`)
+- **Auth & Audit:** Laravel Sanctum, Spatie Laravel Permission, Spatie Activity Log
+- **Realtime & Docs:** Laravel Reverb, Dedoc Scramble (OpenAPI 3)
+- **Exports & PDFs:** Maatwebsite Excel (CSV), Laravel DomPDF (BOL, POD, Reports)
+- **Testing & Quality:** Pest 3, PHPUnit 11, Laravel Pint
 
-- Laravel 11
-- PHP 8.2+
-- MySQL 8
-- Laravel Sanctum
-- Spatie Laravel Permission
-- Spatie Activity Log
-- Laravel Reverb
-- Database-backed cache, sessions and queues
-- Dedoc Scramble OpenAPI
-- Maatwebsite Excel
-- Laravel DomPDF
-- Pest 3 and PHPUnit 11
-- Laravel Pint
-
-The backend README contains additional API operations and database setup details: [backend/README.md](backend/README.md).
+---
 
 ## Repository Layout
 
 ```text
 Fleet_Management/
-├── public/
-│   └── Waygrid.jpeg         # Brand logo & favicon
+├── public/                     # Static assets (Waygrid.jpeg, favicon.svg)
 ├── src/
-│   ├── api/                 # Typed Axios/mock API modules (incl. leads)
-│   ├── components/landing/  # Modular marketing landing page sections (/)
-│   ├── components/layout/   # Application shell and route guards (/app)
-│   ├── components/shared/   # Tables, maps, charts, modals and reusable UI
-│   ├── config/              # Navigation and role-permission maps
-│   ├── content/landing.ts   # Centralized Waygrid landing page copy
-│   ├── features/            # Domain hooks and create/edit workflows
-│   ├── hooks/               # Generic UI hooks
-│   ├── lib/                 # Query client, formatting and realtime bridge
-│   ├── mocks/               # Cross-linked frontend demo datasets
-│   ├── pages/               # Landing, Auth, and /app operational pages
-│   ├── router/              # Browser routes (/, /login, /app/*) and guards
-│   ├── stores/              # Zustand authentication and UI state
-│   ├── styles/              # Tailwind and design-system styles
-│   └── types/               # Domain and API TypeScript types
+│   ├── api/                    # Typed Axios & mock-mode API clients
+│   ├── components/
+│   │   ├── landing/            # Public landing page sections (/)
+│   │   ├── layout/             # App shell, navigation & RBAC route guards
+│   │   └── shared/             # DataTable, MapView, GanttChart, TruckBayView, SignaturePad
+│   ├── config/                 # Navigation, feature flags & RBAC permission maps
+│   ├── content/                # Landing page copy
+│   ├── features/               # Domain TanStack Query hooks & modals/drawers
+│   ├── lib/                    # QueryClient, formatting & Laravel Echo realtime bridge
+│   ├── mocks/                  # Cross-linked offline demo datasets
+│   ├── pages/                  # Landing, Auth, Public Tracking & /app operational pages
+│   ├── router/                 # Route definitions & permission guards
+│   ├── stores/                 # Zustand auth and UI state
+│   └── types/                  # Domain & API TypeScript definitions
+├── e2e/                        # Playwright end-to-end test specs
 ├── backend/
 │   ├── app/
-│   │   ├── Console/         # Scheduled compliance command
-│   │   ├── Events/         # Realtime domain events
-│   │   ├── Http/           # Controllers, middleware, requests and resources
-│   │   ├── Jobs/           # Queue jobs
-│   │   ├── Models/         # Eloquent domain models
-│   │   ├── Policies/       # Resource authorization rules
-│   │   └── Services/       # Domain/business operations
-│   ├── database/
-│   │   ├── migrations/     # Schema migrations
-│   │   └── seeders/        # Demo users and logistics data
-│   ├── routes/
-│   │   ├── api.php         # Versioned REST API
-│   │   ├── channels.php    # Reverb private-channel authorization
-│   │   └── console.php     # Scheduled tasks
-│   ├── tests/              # Pest feature and unit tests
-│   └── sql/haulora.sql     # Portable database dump
-├── postman/                 # Postman API collection
-├── package.json
-├── pnpm-lock.yaml
+│   │   ├── Console/            # Scheduled compliance check command
+│   │   ├── Enums/              # Backed domain enums
+│   │   ├── Events/             # Reverb broadcast events
+│   │   ├── Http/               # Controllers, Form Requests, Middleware, API Resources
+│   │   ├── Jobs/               # Queued Redis jobs (GPS batch, exports, notifications, sync)
+│   │   ├── Listeners/          # Shipment milestone notification triggers
+│   │   ├── Mail/               # Transactional & digest mailables
+│   │   ├── Models/             # Eloquent models
+│   │   ├── Policies/           # Resource authorization policies
+│   │   ├── Services/           # Domain business logic services
+│   │   └── Support/            # FleetCache versioned Redis caching helper
+│   ├── config/                 # Laravel + haulora.php configuration
+│   ├── database/               # Migrations, factories & HauloraSeeder
+│   ├── routes/                 # api.php, channels.php, console.php
+│   ├── tests/                  # Pest feature & unit tests
+│   └── sql/haulora.sql         # Portable MySQL dump
+├── docs/screenshots/           # Application UI screenshots
+├── playwright.config.ts
+├── vitest.config.ts
 └── vite.config.ts
 ```
+
+---
 
 ## Quick Start
 
 ### Prerequisites
 
-- Node.js 20 or newer
-- pnpm 9 or newer
-- PHP 8.2 or newer
-- Composer 2
-- MySQL 8
-- A local MySQL manager such as phpMyAdmin, XAMPP, Laragon or WAMP
+- **Node.js 20+** and **pnpm 9+**
+- **PHP 8.2+** and **Composer 2**
+- **MySQL 8**
+- **Redis 6+** (`redis-server`)
 
-### 1. Frontend-only demo mode
+### Option A: Frontend-Only Demo Mode
+
+Run the UI immediately against the built-in in-memory mock dataset without starting MySQL or Laravel:
 
 ```bash
 pnpm install
-pnpm dev
 ```
 
-Open `http://localhost:5173` for the Waygrid landing page, or `http://localhost:5173/app` (via **Log in**) for the operations dashboard.
-
-To switch to frontend-only demo mode, create or edit the root `.env`:
+Create a root `.env`:
 
 ```dotenv
 VITE_API_URL=http://127.0.0.1:8000/api/v1
@@ -290,69 +296,75 @@ VITE_USE_MOCKS=true
 VITE_REVERB_ENABLED=false
 ```
 
-### 2. Full-stack local mode
-
-Create the `haulora` database, then configure and migrate the backend:
-
 ```bash
-cd backend
-composer install
-cp .env.example .env
-php artisan key:generate
-
-# Update DB_* values in .env for MySQL
-php artisan migrate --seed
-```
-
-Start the backend services:
-
-```bash
-composer run dev
-```
-
-This starts:
-
-- Laravel HTTP server on `http://127.0.0.1:8000`
-- Database queue worker
-- Task scheduler
-- Reverb WebSocket server on `ws://127.0.0.1:8080`
-
-In the project root, start the frontend:
-
-```bash
-pnpm install
 pnpm dev
 ```
 
-For full-stack mode, ensure the root `.env` contains:
+Visit `http://localhost:5173` (marketing page) or `http://localhost:5173/app` (operations dashboard).
 
-```dotenv
-VITE_API_URL=http://127.0.0.1:8000/api/v1
-VITE_USE_MOCKS=false
-```
+### Option B: Full-Stack Local Mode (MySQL + Redis + Reverb)
 
-API documentation is available at `http://127.0.0.1:8000/docs` after the backend starts.
+1. **Start MySQL and Redis**, and create the `haulora` database:
+   ```bash
+   redis-cli ping   # Should return PONG
+   ```
 
-## Frontend Configuration
+2. **Install and bootstrap the backend:**
+   ```bash
+   cd backend
+   composer install
+   cp .env.example .env
+   php artisan key:generate
+   # Update DB_* and REDIS_* credentials in backend/.env if needed
+   php artisan migrate --seed
+   php artisan storage:link
+   ```
 
-The frontend reads these environment variables:
+3. **Start all backend processes** (HTTP API, Redis queue worker, scheduler, and Reverb WebSocket server):
+   ```bash
+   composer run dev
+   ```
+   - API: `http://127.0.0.1:8000/api/v1`
+   - OpenAPI Docs: `http://127.0.0.1:8000/docs/api`
+   - Reverb WebSockets: `ws://127.0.0.1:8080`
+
+4. **Start the frontend** from the repository root:
+   ```bash
+   pnpm install
+   ```
+   Ensure the root `.env` points to the live API:
+   ```dotenv
+   VITE_API_URL=http://127.0.0.1:8000/api/v1
+   VITE_USE_MOCKS=false
+   VITE_REVERB_ENABLED=true
+   VITE_REVERB_APP_KEY=haulora-reverb-key
+   VITE_REVERB_HOST=127.0.0.1
+   VITE_REVERB_PORT=8080
+   VITE_REVERB_SCHEME=http
+   ```
+   ```bash
+   pnpm dev
+   ```
+
+---
+
+## Configuration
+
+### Frontend Environment Variables (`.env`)
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `VITE_API_URL` | `http://127.0.0.1:8000/api/v1` | Laravel API base URL |
-| `VITE_API_BASE_URL` | none | Fallback API base variable |
-| `VITE_USE_MOCKS` | `false` | Use the in-memory mock store instead of HTTP |
-| `VITE_REVERB_ENABLED` | `false` | Enable the Reverb client integration |
+| `VITE_USE_MOCKS` | `false` | Use offline mock store instead of live HTTP API |
+| `VITE_REVERB_ENABLED` | `false` | Enable Laravel Echo + Reverb WebSockets (falls back to 10s polling when `false`) |
 | `VITE_REVERB_APP_KEY` | `haulora-reverb-key` | Reverb application key |
 | `VITE_REVERB_HOST` | `127.0.0.1` | Reverb WebSocket host |
 | `VITE_REVERB_PORT` | `8080` | Reverb WebSocket port |
-| `VITE_REVERB_SCHEME` | `http` | Reverb HTTP/HTTPS scheme |
+| `VITE_REVERB_SCHEME` | `http` | `http` or `https` |
 
-Vite environment variables are compile-time values. Restart `pnpm dev` after changing `.env`.
+> Vite reads environment variables at startup/build time. Restart `pnpm dev` after editing `.env`.
 
-## Backend Configuration
-
-At minimum, configure the MySQL connection in `backend/.env`:
+### Backend Environment Variables (`backend/.env`)
 
 ```dotenv
 DB_CONNECTION=mysql
@@ -362,101 +374,101 @@ DB_DATABASE=haulora
 DB_USERNAME=root
 DB_PASSWORD=
 
-QUEUE_CONNECTION=database
-CACHE_STORE=database
+CACHE_STORE=redis
+QUEUE_CONNECTION=redis
 SESSION_DRIVER=database
+
+REDIS_CLIENT=predis
+REDIS_HOST=127.0.0.1
+REDIS_PASSWORD=null
+REDIS_PORT=6379
+REDIS_DB=0
+REDIS_CACHE_DB=1
+
 BROADCAST_CONNECTION=reverb
+REVERB_APP_ID=haulora-app
+REVERB_APP_KEY=haulora-reverb-key
+REVERB_APP_SECRET=haulora-reverb-secret
+REVERB_HOST=127.0.0.1
+REVERB_PORT=8080
+REVERB_SCHEME=http
 REVERB_SCALING_ENABLED=false
 
 FRONTEND_URL=http://localhost:5173
 SANCTUM_STATEFUL_DOMAINS=localhost:5173,127.0.0.1:5173,127.0.0.1:8000,localhost:8000
-
 GPS_INGEST_API_KEY=haulora-gps-device-secret-key
 ```
 
-Database setup alternatives:
+Optional cache TTL overrides (defaults defined in `backend/config/haulora.php`):
 
-```bash
-# Create schema and demo data
-php artisan migrate --seed
-
-# Reset and re-seed only when the local data can be discarded
-php artisan migrate:fresh --seed
-
-# Import a portable dump
-mysql -u root --default-character-set=utf8mb4 haulora < sql/haulora.sql
+```dotenv
+HAULORA_CACHE_ENABLED=true
+CACHE_TTL_DASHBOARD=45
+CACHE_TTL_TRACKING_LIVE=5
+CACHE_TTL_PUBLIC_TRACKING=15
+CACHE_TTL_REPORTS=180
+CACHE_TTL_FUEL_ANALYTICS=180
+CACHE_TTL_MAINTENANCE_ANALYTICS=180
+CACHE_TTL_SETTINGS=1800
+CACHE_TTL_REFERENCE=900
 ```
+
+---
 
 ## Demo Accounts
 
-All seeded demo accounts use password `password`:
+All seeded demo users share the password **`password`**:
 
-| Role | Email |
-| --- | --- |
-| Admin | `admin@haulora.io` |
-| Fleet Manager | `fleet@haulora.io` |
-| Dispatcher | `dispatcher@haulora.io` |
-| Driver | `driver@haulora.io` |
+| Role | Email | Access Scope |
+| --- | --- | --- |
+| **Admin** | `admin@haulora.io` | Full platform access, users/roles, settings, integrations |
+| **Fleet Manager** | `fleet@haulora.io` | Fleet, drivers, maintenance, fuel, tracking, reports |
+| **Dispatcher** | `dispatcher@haulora.io` | Shipments, dispatch board, load planning, customer portals |
+| **Driver** | `driver@haulora.io` | Dashboard telemetry, live tracking, assigned trips |
 
-The seed creates 6 EU/US depots, 30 vehicles, 20 drivers, 100 shipments and 300 freight units.
+`HauloraSeeder` provisions 6 EU/US depots, 30 vehicles, 20 drivers, 100 shipments, 300 freight units, GPS/OBD-II breadcrumbs, maintenance schedules, work orders, fuel logs, geofences, and sample alerts.
+
+---
 
 ## API Overview
 
-The API base URL is `/api/v1`. Except for health, authentication and GPS ingestion endpoints, routes use Sanctum authentication and API throttling.
+Base path: `/api/v1`. All responses follow a consistent `{ data, meta, links }` JSON envelope with structured error payloads (`{ message, code, status, errors }`).
 
-| Resource group | Main operations |
+| Resource Group | Key Endpoints |
 | --- | --- |
-| Leads (public) | Demo requests and newsletter signups (`POST /api/v1/leads`) |
-| Auth | Login, logout, current user, forgot/reset password |
-| Dashboard | KPIs, shipment status, weekly shipments (all support `?region=EU|US`), activity and alerts |
-| Vehicles | CRUD, documents, trips, maintenance, fuel, telemetry and next-service metadata |
-| Drivers | CRUD, trips, hours of service and violation resolution (`PATCH /drivers/{id}/violations/{violation}/resolve`) |
-| Shipments & Locations | CRUD (with dynamic city/address location resolution), `GET /locations`, status, timeline, documents (`POST /shipments/{id}/documents`), proof of delivery and freight units |
-| Dispatch | Board (with live conflict detection), assignment, movement and resend-to-driver |
-| Load planning | Bay layouts, load plans, assignments, balance, clear and duplicate |
-| Tracking | Live vehicles, history and API-key authenticated GPS ingest |
-| Geofences | CRUD |
-| Maintenance | Work orders, maintenance schedules, calendar, reminders and costs |
-| Fuel | Fuel-log CRUD, cost-per-km and anomalies |
-| Reports | Utilization, on-time rate, cost breakdown, rankings (`?region=EU|US`) and exports |
-| Settings | Company, depots, users/roles and notification rules |
+| **Health & Leads (Public)** | `GET /health`, `POST /leads` |
+| **Public Tracking (Tokenized)** | `GET /public/track/{token}`, `/documents/bol`, `/documents/pod`, `/documents/{doc}`, `/pod/signature`, `/pod/photo`, `POST /subscribe` |
+| **GPS Telemetry Ingest** | `POST /tracking/positions` (`X-GPS-API-Key` header, single or batch with OBD-II sensors) |
+| **Auth** | `POST /auth/login`, `/auth/logout`, `GET /auth/me`, `POST /auth/forgot-password`, `/auth/reset-password` |
+| **Dashboard** | `GET /dashboard/kpis`, `/shipments-by-status`, `/weekly-shipments`, `/activity`, `/alerts`, `PATCH /alerts/{alert}/resolve` |
+| **Vehicles** | CRUD `/vehicles`, nested `/documents`, `/trips`, `/maintenance`, `/fuel`, `/telemetry`, `/bays`, `/load-plans`, `/gantt` |
+| **Drivers** | CRUD `/drivers`, nested `/trips`, `/hours-of-service`, `/violations`, `PATCH /violations/{violation}/resolve` |
+| **Shipments & Portals** | CRUD `/shipments`, `GET /locations`, `/status`, `/timeline`, `/proof-of-delivery`, `/documents`, `/freight-units`, `/tracking-portal`, `/tracking-link`, `/stops`, `/notifications`, `GET /tracking-portals` |
+| **Dispatch** | `GET /dispatch/board`, `POST /dispatch/assign`, `PATCH /dispatch/{id}/move`, `POST /dispatch/{id}/resend-to-driver` |
+| **Load Planning** | CRUD `/load-plans`, `/assignments`, `/clear`, `/duplicate`, `/mark-loaded`, `/balance` |
+| **Tracking & Geofences** | `GET /tracking/vehicles`, `/tracking/vehicles/{id}/history`, CRUD `/geofences` |
+| **Maintenance** | CRUD `/work-orders` & `/maintenance-schedules`, `GET /maintenance/calendar`, `/reminders`, `/cost-per-vehicle` |
+| **Fuel** | CRUD `/fuel-logs`, `GET /fuel/cost-per-km`, `/fuel/anomalies` |
+| **Reports** | `GET /reports/utilization`, `/on-time-rate`, `/cost-breakdown`, `/driver-ranking`, `/{type}/export`, `/exports`, `/exports/{id}/download` |
+| **Settings & Integrations** | `/settings/company`, CRUD `/depots`, `/users`, `/notification-rules`, `GET/PUT /integrations`, `POST /integrations/{provider}/sync` |
 
-List endpoints support Laravel QueryFilter conventions:
-
-```text
-?q=search
-&sort=-created_at
-&page=1
-&per_page=25
-&filter[status]=in_transit
-&filter[depot_id]=1
-```
-
-API responses use Laravel JSON resources with `data`, optional `meta`, and optional `links`. Validation and domain conflicts return structured HTTP errors suitable for the frontend Axios interceptor.
-
-GPS devices should send:
+List endpoints support standardized query parameters:
 
 ```text
-POST /api/v1/tracking/positions
-Header: X-GPS-API-Key: <GPS_INGEST_API_KEY>
+?q=search&sort=-scheduled_start&page=1&per_page=25&filter[status]=in_transit&filter[region]=EU
 ```
 
-## Authentication and Authorization
+---
 
-`POST /api/v1/auth/login` returns a Sanctum bearer token. The frontend stores it in its persistent auth store and sends it through the Axios Authorization interceptor.
+## Authentication & Authorization
 
-Roles:
+- `POST /api/v1/auth/login` issues a **Laravel Sanctum** bearer token stored by the frontend auth store and attached automatically via Axios interceptors.
+- Four roles (`admin`, `fleet_manager`, `dispatcher`, `driver`) are enforced on both frontend route/UI guards (`ProtectedRoute`, `RoleGuard`, `useCan`) and backend Policies + Spatie Permissions.
+- Device telemetry ingestion authenticates independently via `X-GPS-API-Key` (`VerifyGpsApiKey` middleware) with a dedicated 180 req/min rate limiter.
 
-- `admin`
-- `fleet_manager`
-- `dispatcher`
-- `driver`
+---
 
-The permission model maps frontend permissions such as `fleet:view` and `reports:export` to Spatie dot permissions such as `vehicles.view` and `reports.export`. Route-level `ProtectedRoute` guards and backend policies both enforce access.
-
-The frontend demo role switcher is only intended for UI/RBAC preview. In live mode, role switching uses actual demo credentials and backend authorization.
-
-## Data and Domain Model
+## Data & Domain Model
 
 ```mermaid
 erDiagram
@@ -465,128 +477,109 @@ erDiagram
     DEPOT ||--o{ DRIVER : based-at
     VEHICLE ||--o| BAY_LAYOUT : uses
     VEHICLE ||--o{ LOAD_PLAN : planned-for
+    VEHICLE ||--o| VEHICLE_LATEST_POSITION : current-telemetry
     VEHICLE ||--o{ GPS_POSITION : emits
     VEHICLE ||--o{ FUEL_LOG : consumes
     VEHICLE ||--o{ WORK_ORDER : requires
+    VEHICLE ||--o{ MAINTENANCE_SCHEDULE : scheduled-for
     DRIVER ||--o{ DISPATCH_ASSIGNMENT : receives
     SHIPMENT ||--o{ FREIGHT_UNIT : contains
-    SHIPMENT ||--o{ PROOF_OF_DELIVERY : confirms
+    SHIPMENT ||--o{ SHIPMENT_STOP : visits
+    SHIPMENT ||--o{ SHIPMENT_TRACKING_LINK : shares
+    SHIPMENT ||--o| PROOF_OF_DELIVERY : confirms
     SHIPMENT }o--|| LOCATION : origin
     SHIPMENT }o--|| LOCATION : destination
     LOAD_PLAN ||--o{ LOAD_PLAN_ASSIGNMENT : includes
 ```
 
-Core models include users, depots, locations, vehicles, bay layouts, load plans, drivers, shipments, freight units, proof of delivery, dispatch assignments, GPS positions, maintenance schedules, work orders, fuel logs, geofences, alerts and notification rules.
+---
 
-The backend also maintains `vehicle_latest_positions` for O(1) live vehicle lookups and `gps_positions` for position history and queued batch ingestion.
+## Realtime WebSockets
 
-## Realtime Behavior
+Laravel Reverb broadcasts authenticated domain events over private channels authorized in `backend/routes/channels.php` via Sanctum:
 
-The backend defines Reverb broadcast events for:
+| Channel | Events | Subscribers |
+| --- | --- | --- |
+| `private-fleet.tracking` | `.VehiclePositionUpdated` | Authenticated fleet users |
+| `private-alerts.feed` | `.AlertCreated` | Authenticated fleet users |
+| `private-dispatch.board` | `.DispatchBoardUpdated`, `.ShipmentStatusChanged` | Admins, Fleet Managers, Dispatchers |
+| `private-shipments.{publicId}` | `.ShipmentStatusChanged` | Active Shipment Detail viewers |
 
-- Vehicle position updates
-- Dispatch board updates
-- Alerts
-- Shipment status changes
+When `VITE_REVERB_ENABLED=true`, `src/lib/realtime.ts` subscribes via `laravel-echo` + `pusher-js` and selectively invalidates TanStack Query caches on push events. When disabled, hooks automatically fall back to 10-second polling.
 
-Private broadcast channels are authorized in `backend/routes/channels.php`.
+---
 
-At present, the frontend active live update mechanism is TanStack Query polling every 10 seconds. The Reverb bridge is scaffolded in `src/lib/realtime.ts`; WebSocket subscription wiring can be enabled with `laravel-echo` and `pusher-js` plus `VITE_REVERB_ENABLED=true`.
-
-## Commands and Validation
+## Testing & Quality Checks
 
 ### Frontend
 
 ```bash
-pnpm dev
-pnpm run typecheck
-pnpm run build
-pnpm run preview
+pnpm run typecheck     # TypeScript strict check
+pnpm run test          # Vitest unit & component tests
+pnpm run build         # Production build (tsc -b && vite build)
+pnpm run test:e2e      # Playwright end-to-end suite
 ```
-
-The production build runs `tsc -b` before Vite compilation.
 
 ### Backend
 
 ```bash
-php artisan serve
-php artisan migrate --seed
-php artisan route:list --path=api/v1
+cd backend
+
+# Full Pest suite (isolated in-memory SQLite; never touches local MySQL)
 php artisan test
+
+# Verify Redis caching & distributed locks against live Redis
+CACHE_STORE=redis REDIS_CLIENT=predis php artisan test tests/Feature/Operations/RedisCachingTest.php
+
+# Code style check / auto-fix
 ./vendor/bin/pint --test
 ./vendor/bin/pint
-php artisan reverb:start
-php artisan queue:work database --tries=3
-php artisan schedule:work
+
+# Run daily compliance scan manually (scheduled at 06:00)
 php artisan haulora:run-compliance-checks
 ```
 
-The compliance command checks daily operational exceptions such as expiring documents and maintenance/fuel concerns. It is scheduled for 06:00 and uses an overlap lock.
+---
 
-`php artisan test` runs against an isolated in-memory SQLite database (configured in `backend/phpunit.xml`), so running tests never modifies your local MySQL `haulora` database.
+## Production Checklist
 
-## Production Considerations
+- Set `APP_ENV=production`, `APP_DEBUG=false`, and generate a strong `APP_KEY`.
+- Configure managed **MySQL 8** and password-protected **Redis** (`REDIS_PASSWORD`, TLS if required).
+- Run `php artisan queue:work --tries=3`, `php artisan schedule:work` (or system cron), and `php artisan reverb:start` under Supervisor or systemd.
+- Set `REVERB_SCALING_ENABLED=true` when running multiple Reverb instances behind a load balancer.
+- Enforce HTTPS, tight CORS origins, and matching `SANCTUM_STATEFUL_DOMAINS`.
+- Store vehicle compliance files and e-POD media on private object storage (S3 / GCS) with signed URLs.
+- Rotate `GPS_INGEST_API_KEY` and configure production SMTP (`resend`, `postmark`, or SMTP) and SMS (`twilio` / `webhook`) credentials.
+- Schedule regular MySQL backups and GPS telemetry retention/archival policies.
 
-- Set `APP_ENV=production`, `APP_DEBUG=false` and a strong `APP_KEY`.
-- Replace local MySQL and demo credentials with managed secrets.
-- Configure a production queue worker, cache and scheduler supervisor.
-- Use HTTPS and matching CORS/Stateful-domain settings.
-- Configure the Reverb host, TLS certificates and private channel authentication.
-- Protect the GPS ingest key as a device/secret credential.
-- Add object storage for vehicle documents and proof-of-delivery attachments.
-- Use signed URLs or private storage for compliance documents.
-- Set backups and retention policies for MySQL, GPS history and audit logs.
-- Configure logging, metrics and alerts for queue, API, database and Reverb health.
-- Run migrations with a deployment process that supports safe rollbacks.
+---
 
 ## Troubleshooting
 
 ### Frontend cannot reach the backend
-
-Confirm `VITE_API_URL` and that Laravel is listening on port 8000:
-
+Verify `VITE_API_URL` and test the backend health endpoint:
 ```bash
 curl http://127.0.0.1:8000/api/v1/health
 ```
+Restart `pnpm dev` after modifying `.env`.
 
-Restart Vite after any environment-file change.
-
-### Database connection fails
-
-Verify the MySQL service and `DB_*` values, then test:
-
+### Redis cache or queue errors
+Confirm Redis is running and check config:
 ```bash
-cd backend
-php artisan migrate:status
+redis-cli ping          # Expect PONG
+cd backend && php artisan config:clear
+```
+To inspect live cache traffic on Redis DB `1`:
+```bash
+redis-cli -n 1 MONITOR
 ```
 
-### Unauthorized or logged-out repeatedly
+### Reverb WebSockets not connecting
+Ensure `VITE_REVERB_ENABLED=true`, matching `REVERB_APP_KEY`/`HOST`/`PORT` in both `.env` files, and that `php artisan reverb:start` is running on port `8080`.
 
-- Confirm the bearer token exists after login.
-- Confirm the token belongs to the same backend and database.
-- Confirm the user has the required Spatie roles and permissions.
-- Confirm CORS and Sanctum stateful domains for browser access.
-
-### Queue or scheduled jobs do not run
-
-The default queue connection is `database`. Start a worker and scheduler:
-
-```bash
-php artisan queue:work database --tries=3
-php artisan schedule:work
-```
-
-### Reverb does not connect
-
-Verify matching values in `backend/.env` and the frontend `.env`, start `php artisan reverb:start`, and ensure ports 8080 and 8000 are permitted through local firewalls.
-
-### Reset local demo data
-
+### Reset local MySQL demo data
 ```bash
 cd backend
 php artisan migrate:fresh --seed
 ```
-
-This is destructive for local MySQL data and should not be used on production.
-
-# waygrid-fleet-logistics-os
+*(Destructive — for local development only.)*
