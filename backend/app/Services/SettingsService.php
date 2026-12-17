@@ -7,11 +7,16 @@ use App\Jobs\SyncIntegrationJob;
 use App\Models\CompanySetting;
 use App\Models\Integration;
 use App\Models\User;
+use App\Support\FleetCache;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Hash;
 
 class SettingsService
 {
+    public function __construct(
+        private readonly FleetCache $cache,
+    ) {}
+
     /**
      * Canonical catalog of supported third-party fleet & logistics integrations.
      *
@@ -57,7 +62,21 @@ class SettingsService
 
     public function getCompanySettings(): CompanySetting
     {
-        return CompanySetting::firstOrCreate(
+        return $this->cache->remember(
+            FleetCache::NS_SETTINGS,
+            'company',
+            fn (): CompanySetting => $this->loadOrCreateCompanySettings(),
+        );
+    }
+
+    private function loadOrCreateCompanySettings(): CompanySetting
+    {
+        $existing = CompanySetting::query()->first();
+        if ($existing) {
+            return $existing;
+        }
+
+        return $this->cache->withoutInvalidation(fn (): CompanySetting => CompanySetting::firstOrCreate(
             ['id' => 1],
             [
                 'company_name' => 'Haulora Logistics Group',
@@ -69,13 +88,14 @@ class SettingsService
                 'distance_unit' => 'km',
                 'weight_unit' => 'kg',
             ]
-        );
+        ));
     }
 
     public function updateCompanySettings(array $data): CompanySetting
     {
-        $settings = $this->getCompanySettings();
+        $settings = $this->loadOrCreateCompanySettings();
         $settings->update($data);
+        $this->cache->invalidateSettings();
 
         return $settings->fresh();
     }
@@ -85,41 +105,76 @@ class SettingsService
      */
     public function listIntegrations(): Collection
     {
-        $orderedProviders = [];
+        return $this->cache->remember(
+            FleetCache::NS_SETTINGS,
+            'integrations',
+            function (): Collection {
+                $orderedProviders = $this->ensureIntegrationCatalog();
 
-        foreach (self::INTEGRATION_CATALOG as $entry) {
-            $orderedProviders[] = $entry['provider'];
+                $rows = Integration::query()
+                    ->whereIn('provider', $orderedProviders)
+                    ->get()
+                    ->keyBy('provider');
 
-            Integration::firstOrCreate(
-                ['provider' => $entry['provider']],
-                [
-                    'name' => $entry['name'],
-                    'category' => $entry['category'],
-                    'description' => $entry['description'],
-                    'enabled' => false,
-                    'settings' => $entry['default_settings'],
-                ],
-            );
+                return collect($orderedProviders)
+                    ->map(fn (string $provider): ?Integration => $rows->get($provider))
+                    ->filter()
+                    ->values();
+            },
+        );
+    }
+
+    /**
+     * @return array<int, string>
+     */
+    private function ensureIntegrationCatalog(): array
+    {
+        $orderedProviders = array_column(self::INTEGRATION_CATALOG, 'provider');
+        $existingProviders = Integration::query()
+            ->whereIn('provider', $orderedProviders)
+            ->pluck('provider')
+            ->all();
+
+        $missing = array_filter(
+            self::INTEGRATION_CATALOG,
+            static fn (array $entry): bool => ! in_array($entry['provider'], $existingProviders, true),
+        );
+
+        if ($missing !== []) {
+            $this->cache->withoutInvalidation(function () use ($missing): void {
+                foreach ($missing as $entry) {
+                    Integration::firstOrCreate(
+                        ['provider' => $entry['provider']],
+                        [
+                            'name' => $entry['name'],
+                            'category' => $entry['category'],
+                            'description' => $entry['description'],
+                            'enabled' => false,
+                            'settings' => $entry['default_settings'],
+                        ],
+                    );
+                }
+            });
         }
 
-        $rows = Integration::query()
-            ->whereIn('provider', $orderedProviders)
-            ->get()
-            ->keyBy('provider');
-
-        return collect($orderedProviders)
-            ->map(fn (string $provider): ?Integration => $rows->get($provider))
-            ->filter()
-            ->values();
+        return $orderedProviders;
     }
 
     public function findIntegrationByProvider(string $provider): Integration
     {
-        $this->listIntegrations();
-
-        return Integration::query()
+        $integration = Integration::query()
             ->where('provider', $provider)
-            ->firstOrFail();
+            ->first();
+
+        if (! $integration) {
+            $this->ensureIntegrationCatalog();
+
+            $integration = Integration::query()
+                ->where('provider', $provider)
+                ->firstOrFail();
+        }
+
+        return $integration;
     }
 
     /**
@@ -177,10 +232,11 @@ class SettingsService
         ]);
 
         // Mirror enabled flag in company_settings.integrations for backwards compatibility
-        $company = $this->getCompanySettings();
+        $company = $this->loadOrCreateCompanySettings();
         $legacyMap = is_array($company->integrations) ? $company->integrations : [];
         $legacyMap[$provider] = $nextEnabled;
         $company->update(['integrations' => $legacyMap]);
+        $this->cache->invalidateSettings();
 
         activity('integrations')
             ->causedBy($actor)

@@ -22,6 +22,7 @@ use App\Models\Depot;
 use App\Models\NotificationRule;
 use App\Models\User;
 use App\Services\SettingsService;
+use App\Support\FleetCache;
 use App\Traits\ApiResponder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -32,6 +33,7 @@ class SettingsController extends Controller
 
     public function __construct(
         private readonly SettingsService $settingsService,
+        private readonly FleetCache $cache,
     ) {}
 
     // Company settings
@@ -54,16 +56,24 @@ class SettingsController extends Controller
     // Depots CRUD
     public function depotsIndex(Request $request): JsonResponse
     {
-        $paginator = Depot::withCount('vehicles')
-            ->filterQuery($request, [
-                'filters' => ['region' => 'region'],
-                'sorts' => ['name', 'code', 'city', 'capacity_trucks'],
-                'searchable' => ['name', 'code', 'city', 'country'],
-                'default_sort' => 'name',
-            ])
-            ->paginate(Depot::resolvePerPage($request));
+        $payload = $this->cache->remember(
+            FleetCache::NS_REFERENCE,
+            FleetCache::keyFromParams('depots', $request->query()),
+            function () use ($request): array {
+                $paginator = Depot::withCount('vehicles')
+                    ->filterQuery($request, [
+                        'filters' => ['region' => 'region'],
+                        'sorts' => ['name', 'code', 'city', 'capacity_trucks'],
+                        'searchable' => ['name', 'code', 'city', 'country'],
+                        'default_sort' => 'name',
+                    ])
+                    ->paginate(Depot::resolvePerPage($request));
 
-        return $this->paginatedResponse($paginator, DepotResource::class);
+                return $this->paginatedResponse($paginator, DepotResource::class)->getData(true);
+            },
+        );
+
+        return response()->json($payload);
     }
 
     public function depotsStore(StoreDepotRequest $request): JsonResponse

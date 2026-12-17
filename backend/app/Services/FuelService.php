@@ -6,11 +6,16 @@ use App\Enums\AlertSeverity;
 use App\Events\AlertCreated;
 use App\Models\Alert;
 use App\Models\FuelLog;
+use App\Support\FleetCache;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Http\Request;
 
 class FuelService
 {
+    public function __construct(
+        private readonly FleetCache $cache,
+    ) {}
+
     public function list(Request $request): LengthAwarePaginator
     {
         return FuelLog::query()
@@ -109,26 +114,32 @@ class FuelService
      */
     public function getCostPerKmTrend(): array
     {
-        $logs = FuelLog::where('distance_km', '>', 0)
-            ->orderBy('filled_at')
-            ->get(['filled_at', 'cost', 'liters', 'distance_km']);
+        return $this->cache->remember(
+            FleetCache::NS_FUEL,
+            'cost_per_km_trend',
+            function (): array {
+                $logs = FuelLog::where('distance_km', '>', 0)
+                    ->orderBy('filled_at')
+                    ->get(['filled_at', 'cost', 'liters', 'distance_km']);
 
-        return $logs->groupBy(fn (FuelLog $l) => $l->filled_at->toDateString())
-            ->map(function ($group, string $date): array {
-                $totalDist = max(1, (float) $group->sum('distance_km'));
-                $totalCost = (float) $group->sum('cost');
-                $totalLiters = (float) $group->sum('liters');
+                return $logs->groupBy(fn (FuelLog $l) => $l->filled_at->toDateString())
+                    ->map(function ($group, string $date): array {
+                        $totalDist = max(1, (float) $group->sum('distance_km'));
+                        $totalCost = (float) $group->sum('cost');
+                        $totalLiters = (float) $group->sum('liters');
 
-                return [
-                    'date' => $date,
-                    'cost_per_km' => round($totalCost / $totalDist, 2),
-                    'liters_per_100km' => round(($totalLiters / $totalDist) * 100, 1),
-                    'total_cost' => round($totalCost, 2),
-                ];
-            })
-            ->values()
-            ->slice(-30)
-            ->values()
-            ->all();
+                        return [
+                            'date' => $date,
+                            'cost_per_km' => round($totalCost / $totalDist, 2),
+                            'liters_per_100km' => round(($totalLiters / $totalDist) * 100, 1),
+                            'total_cost' => round($totalCost, 2),
+                        ];
+                    })
+                    ->values()
+                    ->slice(-30)
+                    ->values()
+                    ->all();
+            },
+        );
     }
 }

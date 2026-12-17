@@ -8,43 +8,54 @@ use App\Models\FuelLog;
 use App\Models\Shipment;
 use App\Models\Vehicle;
 use App\Models\WorkOrder;
+use App\Support\FleetCache;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Carbon;
 
 class ReportService
 {
+    public function __construct(
+        private readonly FleetCache $cache,
+    ) {}
+
     /**
      * @return array<string, mixed>
      */
     public function getUtilization(?string $from = null, ?string $to = null, ?string $region = null): array
     {
-        $vehicleQuery = Vehicle::query();
-        if ($region !== null) {
-            $vehicleQuery->whereHas('depot', fn (Builder $q) => $q->where('region', $region));
-        }
+        return $this->cache->remember(
+            FleetCache::NS_REPORTS,
+            FleetCache::keyFromParams('utilization', ['from' => $from, 'to' => $to, 'region' => $region]),
+            function () use ($from, $to, $region): array {
+                $vehicleQuery = Vehicle::query();
+                if ($region !== null) {
+                    $vehicleQuery->whereHas('depot', fn (Builder $q) => $q->where('region', $region));
+                }
 
-        $totalVehicles = (clone $vehicleQuery)->count();
-        $activeVehicles = (clone $vehicleQuery)->active()->count();
-        $utilizationPct = $totalVehicles > 0 ? round(($activeVehicles / $totalVehicles) * 100, 1) : 0.0;
+                $totalVehicles = (clone $vehicleQuery)->count();
+                $activeVehicles = (clone $vehicleQuery)->active()->count();
+                $utilizationPct = $totalVehicles > 0 ? round(($activeVehicles / $totalVehicles) * 100, 1) : 0.0;
 
-        $byType = (clone $vehicleQuery)
-            ->selectRaw('type, COUNT(*) as total')
-            ->groupBy('type')
-            ->get()
-            ->map(fn ($r) => ['type' => $r->type, 'count' => (int) $r->total])
-            ->all();
+                $byType = (clone $vehicleQuery)
+                    ->selectRaw('type, COUNT(*) as total')
+                    ->groupBy('type')
+                    ->get()
+                    ->map(fn ($r) => ['type' => $r->type, 'count' => (int) $r->total])
+                    ->all();
 
-        $series = $this->buildWeeklyUtilizationSeries($from, $to, $region, $totalVehicles);
+                $series = $this->buildWeeklyUtilizationSeries($from, $to, $region, $totalVehicles);
 
-        return [
-            'period' => ['from' => $from, 'to' => $to],
-            'region' => $region,
-            'total_vehicles' => $totalVehicles,
-            'active_vehicles' => $activeVehicles,
-            'utilization_percent' => $utilizationPct,
-            'by_vehicle_type' => $byType,
-            'series' => $series,
-        ];
+                return [
+                    'period' => ['from' => $from, 'to' => $to],
+                    'region' => $region,
+                    'total_vehicles' => $totalVehicles,
+                    'active_vehicles' => $activeVehicles,
+                    'utilization_percent' => $utilizationPct,
+                    'by_vehicle_type' => $byType,
+                    'series' => $series,
+                ];
+            },
+        );
     }
 
     /**
@@ -154,29 +165,35 @@ class ReportService
      */
     public function getOnTimeRate(?string $from = null, ?string $to = null, ?string $region = null): array
     {
-        $query = Shipment::query();
-        if ($region !== null) {
-            $query->whereHas('origin', fn (Builder $q) => $q->where('region', $region));
-        }
-        if ($from) {
-            $query->where('scheduled_start', '>=', $from);
-        }
-        if ($to) {
-            $query->where('scheduled_start', '<=', $to);
-        }
+        return $this->cache->remember(
+            FleetCache::NS_REPORTS,
+            FleetCache::keyFromParams('on_time_rate', ['from' => $from, 'to' => $to, 'region' => $region]),
+            function () use ($from, $to, $region): array {
+                $query = Shipment::query();
+                if ($region !== null) {
+                    $query->whereHas('origin', fn (Builder $q) => $q->where('region', $region));
+                }
+                if ($from) {
+                    $query->where('scheduled_start', '>=', $from);
+                }
+                if ($to) {
+                    $query->where('scheduled_start', '<=', $to);
+                }
 
-        $delivered = (clone $query)->where('status', ShipmentStatus::Delivered->value)->count();
-        $delayed = (clone $query)->where('status', ShipmentStatus::Delayed->value)->count();
-        $totalEvaluated = $delivered + $delayed;
+                $delivered = (clone $query)->where('status', ShipmentStatus::Delivered->value)->count();
+                $delayed = (clone $query)->where('status', ShipmentStatus::Delayed->value)->count();
+                $totalEvaluated = $delivered + $delayed;
 
-        return [
-            'period' => ['from' => $from, 'to' => $to],
-            'region' => $region,
-            'delivered' => $delivered,
-            'delayed' => $delayed,
-            'on_time_percent' => $totalEvaluated > 0 ? round(($delivered / $totalEvaluated) * 100, 1) : 100.0,
-            'sla_target_percent' => 95.0,
-        ];
+                return [
+                    'period' => ['from' => $from, 'to' => $to],
+                    'region' => $region,
+                    'delivered' => $delivered,
+                    'delayed' => $delayed,
+                    'on_time_percent' => $totalEvaluated > 0 ? round(($delivered / $totalEvaluated) * 100, 1) : 100.0,
+                    'sla_target_percent' => 95.0,
+                ];
+            },
+        );
     }
 
     /**
@@ -184,47 +201,53 @@ class ReportService
      */
     public function getCostBreakdown(?string $from = null, ?string $to = null, ?string $region = null): array
     {
-        $fuelQuery = FuelLog::query();
-        $maintQuery = WorkOrder::query();
-        $shipQuery = Shipment::query()->where('status', '!=', ShipmentStatus::Cancelled->value);
+        return $this->cache->remember(
+            FleetCache::NS_REPORTS,
+            FleetCache::keyFromParams('cost_breakdown', ['from' => $from, 'to' => $to, 'region' => $region]),
+            function () use ($from, $to, $region): array {
+                $fuelQuery = FuelLog::query();
+                $maintQuery = WorkOrder::query();
+                $shipQuery = Shipment::query()->where('status', '!=', ShipmentStatus::Cancelled->value);
 
-        if ($region !== null) {
-            $fuelQuery->whereHas('vehicle.depot', fn (Builder $q) => $q->where('region', $region));
-            $maintQuery->whereHas('vehicle.depot', fn (Builder $q) => $q->where('region', $region));
-            $shipQuery->whereHas('origin', fn (Builder $q) => $q->where('region', $region));
-        }
+                if ($region !== null) {
+                    $fuelQuery->whereHas('vehicle.depot', fn (Builder $q) => $q->where('region', $region));
+                    $maintQuery->whereHas('vehicle.depot', fn (Builder $q) => $q->where('region', $region));
+                    $shipQuery->whereHas('origin', fn (Builder $q) => $q->where('region', $region));
+                }
 
-        if ($from) {
-            $fuelQuery->where('filled_at', '>=', $from);
-            $maintQuery->where('opened_at', '>=', $from);
-            $shipQuery->where('scheduled_start', '>=', $from);
-        }
-        if ($to) {
-            $fuelQuery->where('filled_at', '<=', $to);
-            $maintQuery->where('opened_at', '<=', $to);
-            $shipQuery->where('scheduled_start', '<=', $to);
-        }
+                if ($from) {
+                    $fuelQuery->where('filled_at', '>=', $from);
+                    $maintQuery->where('opened_at', '>=', $from);
+                    $shipQuery->where('scheduled_start', '>=', $from);
+                }
+                if ($to) {
+                    $fuelQuery->where('filled_at', '<=', $to);
+                    $maintQuery->where('opened_at', '<=', $to);
+                    $shipQuery->where('scheduled_start', '<=', $to);
+                }
 
-        $fuelCost = round((float) $fuelQuery->sum('cost'), 2);
-        $maintenanceCost = round((float) $maintQuery->sum('cost'), 2);
-        $revenue = round((float) $shipQuery->sum('revenue'), 2);
-        $estimatedDriverLabor = round($revenue * 0.28, 2);
-        $estimatedTollsInsurance = round($revenue * 0.11, 2);
-        $totalCost = round($fuelCost + $maintenanceCost + $estimatedDriverLabor + $estimatedTollsInsurance, 2);
+                $fuelCost = round((float) $fuelQuery->sum('cost'), 2);
+                $maintenanceCost = round((float) $maintQuery->sum('cost'), 2);
+                $revenue = round((float) $shipQuery->sum('revenue'), 2);
+                $estimatedDriverLabor = round($revenue * 0.28, 2);
+                $estimatedTollsInsurance = round($revenue * 0.11, 2);
+                $totalCost = round($fuelCost + $maintenanceCost + $estimatedDriverLabor + $estimatedTollsInsurance, 2);
 
-        return [
-            'period' => ['from' => $from, 'to' => $to],
-            'region' => $region,
-            'revenue' => $revenue,
-            'total_cost' => $totalCost,
-            'gross_margin_percent' => $revenue > 0 ? round((($revenue - $totalCost) / $revenue) * 100, 1) : 0.0,
-            'categories' => [
-                ['category' => 'Fuel', 'amount' => $fuelCost],
-                ['category' => 'Maintenance', 'amount' => $maintenanceCost],
-                ['category' => 'Driver Labor', 'amount' => $estimatedDriverLabor],
-                ['category' => 'Tolls & Insurance', 'amount' => $estimatedTollsInsurance],
-            ],
-        ];
+                return [
+                    'period' => ['from' => $from, 'to' => $to],
+                    'region' => $region,
+                    'revenue' => $revenue,
+                    'total_cost' => $totalCost,
+                    'gross_margin_percent' => $revenue > 0 ? round((($revenue - $totalCost) / $revenue) * 100, 1) : 0.0,
+                    'categories' => [
+                        ['category' => 'Fuel', 'amount' => $fuelCost],
+                        ['category' => 'Maintenance', 'amount' => $maintenanceCost],
+                        ['category' => 'Driver Labor', 'amount' => $estimatedDriverLabor],
+                        ['category' => 'Tolls & Insurance', 'amount' => $estimatedTollsInsurance],
+                    ],
+                ];
+            },
+        );
     }
 
     /**
@@ -232,40 +255,46 @@ class ReportService
      */
     public function getDriverRanking(int $limit = 20, ?string $region = null): array
     {
-        $query = DriverService::applyPerformanceAggregates(
-            Driver::query()->with(['user', 'depot'])
+        return $this->cache->remember(
+            FleetCache::NS_REPORTS,
+            FleetCache::keyFromParams('driver_ranking', ['limit' => $limit, 'region' => $region]),
+            function () use ($limit, $region): array {
+                $query = DriverService::applyPerformanceAggregates(
+                    Driver::query()->with(['user', 'depot'])
+                );
+
+                if ($region !== null) {
+                    $query->whereHas('depot', fn (Builder $q) => $q->where('region', $region));
+                }
+
+                return $query
+                    ->orderByDesc('performance_score')
+                    ->limit($limit)
+                    ->get()
+                    ->values()
+                    ->map(function (Driver $d, int $idx): array {
+                        $delivered = (int) ($d->delivered_shipments_count ?? 0);
+                        $delayed = (int) ($d->delayed_shipments_count ?? 0);
+                        $evaluated = $delivered + $delayed;
+
+                        return [
+                            'rank' => $idx + 1,
+                            'driver_id' => $d->id,
+                            'public_id' => $d->public_id,
+                            'name' => $d->user?->name,
+                            'depot' => $d->depot?->name,
+                            'region' => $d->depot?->region ?? 'US',
+                            'performance_score' => $d->performance_score,
+                            'on_time_rate' => $evaluated > 0 ? round(($delivered / $evaluated) * 100, 1) : 100.0,
+                            'total_km' => round((float) ($d->total_distance_km ?? 0), 1),
+                            'hours_this_week' => $d->hours_this_week,
+                            'shipments_count' => $d->shipments_count,
+                            'violations_count' => $d->violations_count,
+                        ];
+                    })
+                    ->all();
+            },
         );
-
-        if ($region !== null) {
-            $query->whereHas('depot', fn (Builder $q) => $q->where('region', $region));
-        }
-
-        return $query
-            ->orderByDesc('performance_score')
-            ->limit($limit)
-            ->get()
-            ->values()
-            ->map(function (Driver $d, int $idx): array {
-                $delivered = (int) ($d->delivered_shipments_count ?? 0);
-                $delayed = (int) ($d->delayed_shipments_count ?? 0);
-                $evaluated = $delivered + $delayed;
-
-                return [
-                    'rank' => $idx + 1,
-                    'driver_id' => $d->id,
-                    'public_id' => $d->public_id,
-                    'name' => $d->user?->name,
-                    'depot' => $d->depot?->name,
-                    'region' => $d->depot?->region ?? 'US',
-                    'performance_score' => $d->performance_score,
-                    'on_time_rate' => $evaluated > 0 ? round(($delivered / $evaluated) * 100, 1) : 100.0,
-                    'total_km' => round((float) ($d->total_distance_km ?? 0), 1),
-                    'hours_this_week' => $d->hours_this_week,
-                    'shipments_count' => $d->shipments_count,
-                    'violations_count' => $d->violations_count,
-                ];
-            })
-            ->all();
     }
 
     /**

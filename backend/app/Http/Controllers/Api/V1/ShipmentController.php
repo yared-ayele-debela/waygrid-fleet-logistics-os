@@ -19,6 +19,7 @@ use App\Models\Location;
 use App\Models\Shipment;
 use App\Models\ShipmentDocument;
 use App\Services\ShipmentService;
+use App\Support\FleetCache;
 use App\Traits\ApiResponder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -31,25 +32,34 @@ class ShipmentController extends Controller
 
     public function __construct(
         private readonly ShipmentService $shipmentService,
+        private readonly FleetCache $cache,
     ) {}
 
     public function locations(Request $request): JsonResponse
     {
         $this->authorize('viewAny', Shipment::class);
 
-        $paginator = Location::query()
-            ->filterQuery($request, [
-                'filters' => [
-                    'region' => 'region',
-                    'type' => 'type',
-                ],
-                'sorts' => ['name', 'city', 'country', 'region'],
-                'searchable' => ['name', 'city', 'country', 'address'],
-                'default_sort' => 'city',
-            ])
-            ->paginate(Location::resolvePerPage($request));
+        $payload = $this->cache->remember(
+            FleetCache::NS_REFERENCE,
+            FleetCache::keyFromParams('locations', $request->query()),
+            function () use ($request): array {
+                $paginator = Location::query()
+                    ->filterQuery($request, [
+                        'filters' => [
+                            'region' => 'region',
+                            'type' => 'type',
+                        ],
+                        'sorts' => ['name', 'city', 'country', 'region'],
+                        'searchable' => ['name', 'city', 'country', 'address'],
+                        'default_sort' => 'city',
+                    ])
+                    ->paginate(Location::resolvePerPage($request));
 
-        return $this->paginatedResponse($paginator, LocationResource::class);
+                return $this->paginatedResponse($paginator, LocationResource::class)->getData(true);
+            },
+        );
+
+        return response()->json($payload);
     }
 
     public function index(Request $request): JsonResponse
