@@ -15,6 +15,8 @@ use App\Models\Driver;
 use App\Models\Shipment;
 use App\Models\User;
 use App\Models\Vehicle;
+use Illuminate\Contracts\Cache\LockTimeoutException;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 
 class DispatchService
@@ -50,9 +52,52 @@ class DispatchService
     }
 
     /**
-     * Assign a driver and vehicle to a shipment with full compliance & scheduling conflict checks.
+     * Assign a driver and vehicle to a shipment with full compliance, scheduling conflict checks,
+     * and distributed Redis locks to prevent concurrent double-booking.
      */
     public function assign(int $shipmentId, int $driverId, int $vehicleId, User $actor): DispatchAssignment
+    {
+        $lockSeconds = max(3, (int) config('haulora.cache.locks.dispatch_assign_seconds', 10));
+        $waitSeconds = max(0, (int) config('haulora.cache.locks.dispatch_wait_seconds', 3));
+        $vehicleLock = Cache::lock("haulora:lock:dispatch:vehicle:{$vehicleId}", $lockSeconds);
+        $driverLock = Cache::lock("haulora:lock:dispatch:driver:{$driverId}", $lockSeconds);
+
+        $vehicleAcquired = false;
+        $driverAcquired = false;
+
+        try {
+            if ($waitSeconds > 0) {
+                $vehicleLock->block($waitSeconds);
+            } elseif (! $vehicleLock->get()) {
+                throw new LockTimeoutException;
+            }
+            $vehicleAcquired = true;
+
+            if ($waitSeconds > 0) {
+                $driverLock->block($waitSeconds);
+            } elseif (! $driverLock->get()) {
+                throw new LockTimeoutException;
+            }
+            $driverAcquired = true;
+
+            return $this->performAssignment($shipmentId, $driverId, $vehicleId, $actor);
+        } catch (LockTimeoutException) {
+            throw new DomainConflictException(
+                message: 'This vehicle or driver is currently being assigned by another dispatcher. Please retry.',
+                statusCode: 409,
+                errorCode: 'DISPATCH_RESOURCE_LOCKED',
+            );
+        } finally {
+            if ($driverAcquired) {
+                $driverLock->release();
+            }
+            if ($vehicleAcquired) {
+                $vehicleLock->release();
+            }
+        }
+    }
+
+    private function performAssignment(int $shipmentId, int $driverId, int $vehicleId, User $actor): DispatchAssignment
     {
         $shipment = Shipment::with('freightUnits')->findOrFail($shipmentId);
         $driver = Driver::with('user')->findOrFail($driverId);
