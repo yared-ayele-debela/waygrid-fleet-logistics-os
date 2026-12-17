@@ -4,12 +4,12 @@ namespace App\Services;
 
 use App\Enums\ShipmentStatus;
 use App\Exceptions\DomainConflictException;
-use App\Models\CompanySetting;
 use App\Models\Shipment;
 use App\Models\ShipmentDocument;
 use App\Models\ShipmentStop;
 use App\Models\ShipmentTrackingLink;
 use App\Models\User;
+use App\Support\FleetCache;
 use Barryvdh\DomPDF\Facade\Pdf;
 use Barryvdh\DomPDF\PDF as DomPdfDocument;
 use Illuminate\Support\Carbon;
@@ -23,6 +23,8 @@ class PublicTrackingService
     public function __construct(
         private readonly TrackingService $trackingService,
         private readonly ShipmentService $shipmentService,
+        private readonly SettingsService $settingsService,
+        private readonly FleetCache $cache,
     ) {}
 
     public function ensureActiveLink(
@@ -45,7 +47,7 @@ class PublicTrackingService
         ?int $expiresInDays = null,
         bool $allowDocuments = true,
     ): ShipmentTrackingLink {
-        return DB::transaction(function () use ($shipment, $actor, $expiresInDays, $allowDocuments): ShipmentTrackingLink {
+        $newLink = DB::transaction(function () use ($shipment, $actor, $expiresInDays, $allowDocuments): ShipmentTrackingLink {
             $shipment->trackingLinks()
                 ->where('is_active', true)
                 ->update([
@@ -55,6 +57,10 @@ class PublicTrackingService
 
             return $this->createNewLink($shipment, $actor, $expiresInDays, $allowDocuments);
         });
+
+        $this->cache->forgetPublicTrackingForShipment($shipment);
+
+        return $newLink;
     }
 
     public function updateLink(Shipment $shipment, array $data): ShipmentTrackingLink
@@ -86,12 +92,15 @@ class PublicTrackingService
         }
 
         $link->update($update);
+        $this->cache->forgetPublicTrackingToken($link->token);
 
         return $link->fresh();
     }
 
     public function revokeLink(Shipment $shipment): void
     {
+        $this->cache->forgetPublicTrackingForShipment($shipment);
+
         $shipment->trackingLinks()
             ->where('is_active', true)
             ->update([
@@ -100,21 +109,16 @@ class PublicTrackingService
             ]);
     }
 
-    public function resolveAccessibleLink(string $token): ShipmentTrackingLink
+    public function resolveAccessibleLink(string $token, bool $withRelations = true): ShipmentTrackingLink
     {
-        $link = ShipmentTrackingLink::with([
-            'shipment.origin',
-            'shipment.destination',
-            'shipment.vehicle.latestPosition',
-            'shipment.vehicle.depot',
-            'shipment.driver.user',
-            'shipment.freightUnits',
-            'shipment.documents',
-            'shipment.proofOfDelivery',
-            'shipment.stops',
-        ])->where('token', $token)->first();
+        $query = ShipmentTrackingLink::query();
+        if ($withRelations) {
+            $query->with(self::publicTrackingRelations());
+        }
 
-        if (! $link || ! $link->shipment) {
+        $link = $query->where('token', $token)->first();
+
+        if (! $link || $link->shipment_id === null || ($withRelations && ! $link->shipment)) {
             throw new DomainConflictException(
                 message: 'This tracking link is invalid or could not be found.',
                 statusCode: 404,
@@ -269,18 +273,61 @@ class PublicTrackingService
     public function getPublicPayload(ShipmentTrackingLink $link, bool $recordView = true): array
     {
         if ($recordView) {
-            $link->forceFill([
-                'view_count' => $link->view_count + 1,
+            // Single-row atomic update bypasses Eloquent model events so views don't bust the payload cache
+            ShipmentTrackingLink::whereKey($link->id)->update([
+                'view_count' => DB::raw('view_count + 1'),
                 'last_viewed_at' => now(),
-            ])->save();
+            ]);
         }
 
+        return $this->cache->rememberDirect(
+            $this->cache->publicTrackingKey($link->token),
+            $this->cache->ttl('public_tracking', 15),
+            function () use ($link): array {
+                $link->loadMissing(self::publicTrackingRelations());
+
+                if (! $link->shipment) {
+                    throw new DomainConflictException(
+                        message: 'This tracking link is invalid or could not be found.',
+                        statusCode: 404,
+                        errorCode: 'TRACKING_LINK_NOT_FOUND',
+                    );
+                }
+
+                return $this->assemblePublicPayload($link);
+            },
+        );
+    }
+
+    /**
+     * @return array<int, string>
+     */
+    private static function publicTrackingRelations(): array
+    {
+        return [
+            'shipment.origin',
+            'shipment.destination',
+            'shipment.vehicle.latestPosition',
+            'shipment.vehicle.depot',
+            'shipment.driver.user',
+            'shipment.freightUnits',
+            'shipment.documents',
+            'shipment.proofOfDelivery',
+            'shipment.stops',
+        ];
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function assemblePublicPayload(ShipmentTrackingLink $link): array
+    {
         $shipment = $link->shipment;
         $status = $shipment->status instanceof ShipmentStatus
             ? $shipment->status->value
             : (string) $shipment->status;
 
-        $company = CompanySetting::first();
+        $company = $this->settingsService->getCompanySettings();
         $live = $this->resolveLiveLocationAndEta($shipment, $status);
         $stops = $this->buildStopsPayload($shipment, $status);
         $routePoints = $this->resolveRoutePoints($shipment);
@@ -411,7 +458,7 @@ class PublicTrackingService
     public function generateBolPdf(Shipment $shipment): DomPdfDocument
     {
         $shipment->loadMissing(['origin', 'destination', 'vehicle', 'driver.user', 'freightUnits', 'stops']);
-        $company = CompanySetting::first();
+        $company = $this->settingsService->getCompanySettings();
 
         return Pdf::loadView('documents.bol', [
             'shipment' => $shipment,
@@ -423,7 +470,7 @@ class PublicTrackingService
     public function generatePodPdf(Shipment $shipment): DomPdfDocument
     {
         $shipment->loadMissing(['origin', 'destination', 'vehicle', 'driver.user', 'freightUnits', 'proofOfDelivery']);
-        $company = CompanySetting::first();
+        $company = $this->settingsService->getCompanySettings();
         $pod = $shipment->proofOfDelivery;
 
         $signatureDataUri = null;

@@ -9,6 +9,7 @@ use App\Models\FuelLog;
 use App\Models\Shipment;
 use App\Models\User;
 use App\Models\Vehicle;
+use App\Support\FleetCache;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
@@ -16,12 +17,28 @@ use Spatie\Activitylog\Models\Activity;
 
 class DashboardService
 {
+    public function __construct(
+        private readonly FleetCache $cache,
+    ) {}
+
     /**
      * Compute Dashboard KPIs with % trends comparing current window vs previous window.
      *
      * @return array<string, mixed>
      */
     public function getKpis(int $days = 30, ?string $region = null): array
+    {
+        return $this->cache->remember(
+            FleetCache::NS_DASHBOARD,
+            FleetCache::keyFromParams('kpis', ['days' => $days, 'region' => $region]),
+            fn (): array => $this->computeKpis($days, $region),
+        );
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function computeKpis(int $days = 30, ?string $region = null): array
     {
         $now = Carbon::now();
         $currentStart = (clone $now)->subDays($days);
@@ -131,23 +148,29 @@ class DashboardService
      */
     public function getShipmentsByStatus(?string $region = null): array
     {
-        $query = Shipment::query();
-        if ($region !== null) {
-            $query->whereHas('origin', fn (Builder $q) => $q->where('region', $region));
-        }
+        return $this->cache->remember(
+            FleetCache::NS_DASHBOARD,
+            FleetCache::keyFromParams('shipments_by_status', ['region' => $region]),
+            function () use ($region): array {
+                $query = Shipment::query();
+                if ($region !== null) {
+                    $query->whereHas('origin', fn (Builder $q) => $q->where('region', $region));
+                }
 
-        $counts = $query
-            ->selectRaw('status, COUNT(*) as total')
-            ->groupBy('status')
-            ->pluck('total', 'status');
+                $counts = $query
+                    ->selectRaw('status, COUNT(*) as total')
+                    ->groupBy('status')
+                    ->pluck('total', 'status');
 
-        return collect(ShipmentStatus::values())
-            ->map(fn (string $status) => [
-                'status' => $status,
-                'count' => (int) ($counts[$status] ?? 0),
-            ])
-            ->values()
-            ->all();
+                return collect(ShipmentStatus::values())
+                    ->map(fn (string $status) => [
+                        'status' => $status,
+                        'count' => (int) ($counts[$status] ?? 0),
+                    ])
+                    ->values()
+                    ->all();
+            },
+        );
     }
 
     /**
@@ -155,33 +178,39 @@ class DashboardService
      */
     public function getWeeklyShipments(?string $region = null): array
     {
-        $start = now()->subDays(6)->startOfDay();
-        $query = Shipment::query()->where('scheduled_start', '>=', $start);
-        if ($region !== null) {
-            $query->whereHas('origin', fn (Builder $q) => $q->where('region', $region));
-        }
+        return $this->cache->remember(
+            FleetCache::NS_DASHBOARD,
+            FleetCache::keyFromParams('weekly_shipments', ['region' => $region]),
+            function () use ($region): array {
+                $start = now()->subDays(6)->startOfDay();
+                $query = Shipment::query()->where('scheduled_start', '>=', $start);
+                if ($region !== null) {
+                    $query->whereHas('origin', fn (Builder $q) => $q->where('region', $region));
+                }
 
-        $shipments = $query->get(['status', 'scheduled_start']);
+                $shipments = $query->get(['status', 'scheduled_start']);
 
-        $days = [];
-        for ($i = 6; $i >= 0; $i--) {
-            $date = now()->subDays($i);
-            $key = $date->toDateString();
-            $dayShipments = $shipments->filter(
-                fn (Shipment $s) => $s->scheduled_start?->toDateString() === $key
-            );
+                $days = [];
+                for ($i = 6; $i >= 0; $i--) {
+                    $date = now()->subDays($i);
+                    $key = $date->toDateString();
+                    $dayShipments = $shipments->filter(
+                        fn (Shipment $s) => $s->scheduled_start?->toDateString() === $key
+                    );
 
-            $days[] = [
-                'date' => $key,
-                'day' => $date->format('D'),
-                'delivered' => $dayShipments->where('status', ShipmentStatus::Delivered)->count(),
-                'in_transit' => $dayShipments->where('status', ShipmentStatus::InTransit)->count(),
-                'delayed' => $dayShipments->where('status', ShipmentStatus::Delayed)->count(),
-                'total' => $dayShipments->count(),
-            ];
-        }
+                    $days[] = [
+                        'date' => $key,
+                        'day' => $date->format('D'),
+                        'delivered' => $dayShipments->where('status', ShipmentStatus::Delivered)->count(),
+                        'in_transit' => $dayShipments->where('status', ShipmentStatus::InTransit)->count(),
+                        'delayed' => $dayShipments->where('status', ShipmentStatus::Delayed)->count(),
+                        'total' => $dayShipments->count(),
+                    ];
+                }
 
-        return $days;
+                return $days;
+            },
+        );
     }
 
     public function getRecentActivity(int $limit = 15): Collection
@@ -215,6 +244,7 @@ class DashboardService
                     'severity' => $alert->severity?->value ?? $alert->severity,
                 ])
                 ->log("Resolved alert: {$alert->message}");
+            $this->cache->invalidateDashboard();
         }
 
         return $alert->fresh()->load(['vehicle', 'shipment']);

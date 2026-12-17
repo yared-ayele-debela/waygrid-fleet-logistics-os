@@ -8,18 +8,35 @@ use App\Jobs\StoreGpsPositionsBatchJob;
 use App\Models\Shipment;
 use App\Models\Vehicle;
 use App\Models\VehicleLatestPosition;
+use App\Support\FleetCache;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
 
 class TrackingService
 {
+    public function __construct(
+        private readonly FleetCache $cache,
+    ) {}
+
     /**
-     * List all vehicles with their latest GPS position read directly from
-     * vehicle_latest_positions (O(1) per vehicle, no Redis needed), speed, status, and ETA.
+     * List all vehicles with their latest GPS position, speed, status, and ETA.
+     * Cached briefly in Redis to absorb concurrent live-map polls and Reverb broadcast fan-outs.
      *
      * @return array<int, array<string, mixed>>
      */
     public function getLiveVehicles(): array
+    {
+        return $this->cache->remember(
+            FleetCache::NS_TRACKING_LIVE,
+            'vehicles',
+            fn (): array => $this->computeLiveVehicles(),
+        );
+    }
+
+    /**
+     * @return array<int, array<string, mixed>>
+     */
+    private function computeLiveVehicles(): array
     {
         $vehicles = Vehicle::with([
             'latestPosition',
@@ -155,7 +172,7 @@ class TrackingService
             }
         }
 
-        // 1. Upsert into vehicle_latest_positions (instant live map reads, no Redis)
+        // 1. Upsert into vehicle_latest_positions for durable live map state
         if ($latestByVehicle !== []) {
             VehicleLatestPosition::upsert(
                 array_values($latestByVehicle),
@@ -192,10 +209,15 @@ class TrackingService
             }
 
             $progressPercent = $this->updateActiveShipmentProgress($vehicle, $latestPos);
+            $this->cache->forgetPublicTrackingForVehicle((int) $vehicleId);
             event(new VehiclePositionUpdated($vehicle, $latestPos, $progressPercent));
 
             $lastPosition = $latestPos;
             $lastProgress = $progressPercent;
+        }
+
+        if ($latestByVehicle !== []) {
+            $this->cache->invalidateTracking();
         }
 
         return [

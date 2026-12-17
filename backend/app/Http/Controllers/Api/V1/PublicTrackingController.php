@@ -28,7 +28,7 @@ class PublicTrackingController extends Controller
      */
     public function show(string $token): JsonResponse
     {
-        $link = $this->publicTrackingService->resolveAccessibleLink($token);
+        $link = $this->publicTrackingService->resolveAccessibleLink($token, withRelations: false);
         $payload = $this->publicTrackingService->getPublicPayload($link, recordView: true);
 
         return $this->successResponse($payload);
